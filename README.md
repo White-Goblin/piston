@@ -6,7 +6,7 @@
 [![HACS validation][hacs-validation-badge]][actions-url]
 [![License][license-badge]][license-url]
 
-**Remote control, media player and picture-in-picture for SteamOS devices.** Piston pushes commands from Home Assistant to the box under the TV: launch an app, press play, wake it, put it to sleep, show a camera on screen. The SteamOS device can also be a background speaker for Music Assistant, with a now-playing card on its own screen.
+**Remote control, media player and picture-in-picture for SteamOS devices.** Piston pushes commands from Home Assistant to the box under the TV: launch an app, press play, wake it, put it to sleep, show a camera on screen. The SteamOS device can also be a background speaker for Music Assistant, with a now-playing card on its own screen. This plugin was tested on and primarily developed for the Steam machine, but should work for any device running SteamOS. Please submit a bug report if you encounter any issues.
 
 The goal of Piston is to turn a SteamOS device into a fully featured media center, replacing smart TVs, smart soundbars and smart streaming boxes that are untrustworthy and likely spying on their users.
 
