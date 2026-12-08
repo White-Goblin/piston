@@ -61,7 +61,7 @@ The device announces every way it can go down, not only the ones Home Assistant 
 - `shutting_down {reason: "shutdown" | "restart"}` is sent before a shutdown or restart. The integration shows the media player as off at once instead of guessing from a dropped connection.
 - After a wake the plugin reads the real state again instead of resending what it had: session, audio, sensors, controllers, and the running app (the Steam interface is asked through an `app_sync` request and retried for up to 10 s in the background). It then waits for the network to return (up to 60 s; a wired link can need 10 s or more), restarts its mDNS announcement, reads the network and Wake on LAN facts, sends the groups that changed, and sends `resumed` last.
 
-The TCP connection usually survives a suspend, so the integration normally gets these frames on the connection it already has. If the connection did drop, the integration reconnects (below). If the system's sleep announcement is not available on a device, the plugin falls back to detecting a wake from the wall clock jumping and announcing only sleeps that it starts itself.
+The TCP connection usually survives a suspend, so the integration normally gets these frames on the connection it already has. If the connection did drop, the integration reconnects (below). The plugin also detects a wake on its own, whether or not the system's announcement arrived: every 2 seconds it checks how long the machine has spent suspended (the boot-time clock minus the monotonic clock), so a missed wake signal still runs the same refresh, once per suspension. If the system's sleep announcement is not available on a device, the plugin announces only the sleeps that it starts itself.
 
 ## How the integration reconnects
 

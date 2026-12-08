@@ -46,6 +46,16 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, [("going_to_sleep", {"reason": "suspend"}), ("shutting_down", {"reason": "restart"})])
         self.assertEqual(len(flushed), 2)                      # each was flushed before returning
 
+    async def test_unload_cancels_a_pending_sleep_revert_timer(self):
+        (lifecycle,) = StubLifecycle.instances
+        self.plugin.server.flush = mock.AsyncMock()
+        await lifecycle.callbacks["on_sleep"]()
+        handle = self.plugin._sleep_revert
+        self.assertIsNotNone(handle)
+        self.plugin._unload_now()
+        self.assertTrue(handle.cancelled())
+        self.assertIsNone(self.plugin._sleep_revert)
+
     async def test_remote_input_is_wired_to_the_server_the_link_and_the_unload(self):
         self.assertEqual(self.plugin.server.on_input, self.plugin._on_input)
         self.assertTrue((await self.plugin.get_status())["remote_input"])

@@ -11,6 +11,8 @@ MAX_NAME_LEN = 64
 MAX_BOOT_ID_LEN = 32
 MEDIA_GROUP = "media"  # state group: now-playing details (protocol v3)
 SENDSPIN_GROUP = "sendspin"  # state group: the Sendspin background player's status (additive, no version bump)
+POWER_GROUP = "power"  # state group: awake or announced sleep, a level that every snapshot and resync carries (additive, no version bump)
+POWER_STATES = ("awake", "going_to_sleep")
 CMD_SENDSPIN_ENABLE = "sendspin_enable"  # command: turn the Sendspin player on or off
 SENDSPIN_STATUSES = ("disabled", "waiting", "connected", "streaming", "error")
 MAX_SENDSPIN_TEXT_LEN = 255
@@ -202,6 +204,13 @@ def sendspin_group(data) -> dict:
             _require(isinstance(value, str) and len(value) <= MAX_SENDSPIN_TEXT_LEN, f"sendspin.{key} must be a string of at most {MAX_SENDSPIN_TEXT_LEN} characters")
             out[key] = value
     return out
+
+
+def power_group(data) -> dict:
+    """Validate and normalize the `power` state group: {state}. Extra keys are dropped. Raises ProtocolError(bad_request)."""
+    _require(isinstance(data, dict), "power must be an object")
+    _require(data.get("state") in POWER_STATES, f"power.state must be one of {', '.join(POWER_STATES)}")
+    return {"state": data["state"]}
 
 
 def sendspin_enable_request(data) -> bool:

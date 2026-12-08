@@ -61,7 +61,7 @@ class AdditiveProtocolTests(unittest.TestCase):
         self.assertEqual(missing(self.snapshot["commands"], command_names()), [], HOW_TO)
 
     def test_no_state_group_has_been_removed_or_renamed(self):
-        groups = first_string_args({"_push"}) | {m.MEDIA_GROUP, m.SENDSPIN_GROUP}
+        groups = first_string_args({"_push"}) | {m.MEDIA_GROUP, m.SENDSPIN_GROUP, m.POWER_GROUP}
         self.assertEqual(missing(self.snapshot["state_groups"], groups), [], HOW_TO)
 
     def test_no_event_has_been_removed_or_renamed(self):

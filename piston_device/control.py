@@ -140,7 +140,9 @@ class ControlMixin:
         if action == "suspend" and not self._sleep_protected():
             # logind announces every sleep when the lifecycle module runs; this is the fallback when it does not.
             # Tell the integration before the connection goes away so it shows standby, not a drop
+            self._push_power("going_to_sleep")
             self._push_event("going_to_sleep", {"reason": "suspend"})
+            self._arm_sleep_revert()
             await asyncio.sleep(SLEEP_FLUSH_SECONDS)
         await decky.emit("power", {"action": action})
         return {}

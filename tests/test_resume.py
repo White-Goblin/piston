@@ -4,6 +4,7 @@ from unittest import mock
 
 from . import fake as fake_decky, use_temp_settings_dir
 from piston_device import resume as resume_module
+from piston_device.lifecycle import Lifecycle
 from piston_device.resume import ResumeMixin
 from piston_device.settings import SettingsMixin
 from piston_device.state import StateMixin
@@ -14,10 +15,13 @@ class Server:
         self.log = log
 
     def push_state(self, name, data):
-        self.log.append(("state", name))
+        self.log.append(("state", name) if name != "power" else ("power", data["state"]))
 
     def push_event(self, name, data=None):
         self.log.append(("event", name))
+
+    async def flush(self):
+        pass
 
 
 class Advertiser:
@@ -38,6 +42,7 @@ class Host(SettingsMixin, StateMixin, ResumeMixin):
         self.reads = {}
         self.device_value = {"mac": "aa", "ip": "old"}
         self.groups["device"] = dict(self.device_value)      # what was cached before the suspend
+        self.groups["power"] = {"state": "going_to_sleep"}  # the device announced the suspend
 
     def _resume_reads(self):
         return list(self.reads.items())
@@ -151,6 +156,60 @@ class ResumeRefreshTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertIsNone(self.h._held)                        # pushes flow normally again
         self.assertNotIn(("event", "resumed"), self.h.log)
+        self.assertEqual(self.h.log, [("power", "awake"), ("state", "audio")])  # the level still went out with the release
+
+    async def test_power_awake_is_the_first_held_push_and_a_snapshot_during_the_refresh_says_awake(self):
+        gate = asyncio.Event()
+        snapshots = []
+
+        async def late():
+            snapshots.append(self.h._snapshot()["power"])
+            await gate.wait()
+            return True
+
+        self.network.side_effect = late
+        self.reader("audio", {"volume": 40})
+        task = asyncio.create_task(self.h._announce_resume())
+        for _ in range(10):
+            await asyncio.sleep(0)
+        self.assertEqual(snapshots, [{"state": "awake"}])
+        self.assertEqual(self.h.log, [])                       # held: nothing sent before the network is back
+        gate.set()
+        await task
+        sent = [e for e in self.h.log if e[0] in ("state", "event", "power")]
+        self.assertEqual(sent, [("power", "awake"), ("state", "audio"), ("event", "resumed")])
+
+    async def test_power_awake_and_resumed_go_out_when_the_refresh_raises(self):
+        self.network.side_effect = RuntimeError("netlink gone")
+        with self.assertRaises(RuntimeError):
+            await self.h._announce_resume()
+        self.assertIsNone(self.h._held)
+        self.assertEqual(self.h.log, [("power", "awake"), ("event", "resumed")])
+
+    async def test_a_resume_cancelled_by_a_new_sleep_puts_awake_then_going_to_sleep_on_the_wire(self):
+        self.network.side_effect = asyncio.Event().wait          # the network never comes back before the next sleep
+        lc = Lifecycle(on_sleep=self.h._announce_sleep, on_shutdown=mock.AsyncMock(), on_resume=self.h._announce_resume,
+                       reap=lambda: 0)
+        lc._resume_task = asyncio.create_task(lc._resume())
+        for _ in range(10):
+            await asyncio.sleep(0)
+        await lc._handle("PrepareForSleep", True)                # the device goes down again mid-refresh
+        self.assertEqual([e for e in self.h.log if e[0] in ("state", "event", "power")],
+                         [("power", "awake"), ("power", "going_to_sleep"), ("event", "going_to_sleep")])
+        self.assertEqual(self.h._snapshot()["power"], {"state": "going_to_sleep"})
+
+    async def test_a_resume_cancels_the_sleep_revert_timer(self):
+        await self.h._announce_sleep()
+        handle = self.h._sleep_revert
+        self.assertIsNotNone(handle)
+        await self.h._announce_resume()
+        self.assertTrue(handle.cancelled())
+        self.assertIsNone(self.h._sleep_revert)
+
+    async def test_a_resume_while_already_awake_does_not_repeat_the_level(self):
+        self.h.groups["power"] = {"state": "awake"}
+        await self.h._announce_resume()
+        self.assertEqual([e for e in self.h.log if e[0] in ("state", "event", "power")], [("event", "resumed")])
 
     async def test_a_running_picture_in_picture_is_dropped_first(self):
         closed = []

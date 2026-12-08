@@ -1,19 +1,19 @@
 """State groups pushed to the integration (see docs/protocol.md)."""
 import asyncio
 import os
-import time
 
 import decky
 
-from .lifecycle import Lifecycle
+from .lifecycle import Lifecycle, ResumeGate, suspended_now
 from .proto import PROTOCOL_VERSION
+from .proto.messages import POWER_GROUP
 from .wol import wol_info
 
 
 DEVICE_REFRESH_SECONDS = 60
 SESSION_CHECK_SECONDS = 5
 RESUME_CHECK_SECONDS = 2
-RESUME_JUMP_SECONDS = 4  # the wall clock runs this much ahead of the monotonic clock after a suspend
+SLEEP_REVERT_SECONDS = 30  # of monotonic time (frozen while suspended) after an announced sleep that did not happen
 GAME_PROCESSES = ("gamescope", "gamescope-wl")
 DESKTOP_PROCESSES = ("plasmashell", "kwin_wayland", "kwin_x11")
 
@@ -46,11 +46,14 @@ class StateMixin:
     integration is connected, sends it. A new connection gets `_snapshot()` first."""
 
     def _init_state(self) -> None:
-        self.groups: dict = {}
+        self.groups: dict = {POWER_GROUP: {"state": "awake"}}  # a level every snapshot and resync carries (docs/protocol.md)
         self.server = None
         self._held: dict | None = None  # group names (in first-push order) whose pushes are held back, see _hold_pushes
         self._app_synced = asyncio.Event()  # set whenever the frontend reports the running app (see resume.py)
         self.lifecycle: Lifecycle | None = None
+        self._suspended_now = suspended_now  # injectable for tests
+        self._resume_gate = ResumeGate(self._suspended_now())  # one resume per suspension, from logind or the clock tick
+        self._sleep_revert: asyncio.TimerHandle | None = None  # see _arm_sleep_revert
         self.session = "unknown"
         self._wol_cache: dict = {"interface": "", "error": "not read yet"}
 
@@ -89,7 +92,7 @@ class StateMixin:
 
     async def _start_lifecycle(self) -> None:
         self.lifecycle = Lifecycle(on_sleep=self._announce_sleep, on_shutdown=self._announce_shutdown,
-                                   on_resume=self._announce_resume)
+                                   on_resume=self._announce_resume, on_wake=self._logind_wake)
         await self.lifecycle.start()
 
     async def _stop_lifecycle(self) -> None:
@@ -103,8 +106,35 @@ class StateMixin:
         """True when logind announces the sleep for us (every path: button, idle timer, Home Assistant, Steam menu)."""
         return self.lifecycle is not None and self.lifecycle.protecting
 
+    def _push_power(self, state: str) -> None:
+        """Push the `power` group (awake or going_to_sleep) when it changes."""
+        if self.groups.get(POWER_GROUP) != {"state": state}:
+            self._push(POWER_GROUP, {"state": state})
+
+    def _arm_sleep_revert(self) -> None:
+        """After announcing a sleep: if the device is still up SLEEP_REVERT_SECONDS later, say so. The loop's timer runs on the
+        monotonic clock, which stands still while the device is suspended, so it fires only when the suspend did not happen."""
+        self._cancel_sleep_revert()
+        self._sleep_revert = asyncio.get_running_loop().call_later(SLEEP_REVERT_SECONDS, self._sleep_reverted)
+
+    def _cancel_sleep_revert(self) -> None:
+        """Synchronous (a resume start, a new announcement and _unload_now call it)."""
+        handle, self._sleep_revert = getattr(self, "_sleep_revert", None), None
+        if handle is not None:
+            handle.cancel()
+
+    def _sleep_reverted(self) -> None:
+        self._sleep_revert = None
+        if self.groups.get(POWER_GROUP) != {"state": "going_to_sleep"}:
+            return
+        decky.logger.warning("The announced sleep did not happen; telling Home Assistant the device is awake")
+        self._push_power("awake")
+        self._push_event("resumed")
+
     async def _announce_sleep(self) -> None:
+        self._push_power("going_to_sleep")  # the level first, then the event, both flushed under the inhibitor
         self._push_event("going_to_sleep", {"reason": "suspend"})
+        self._arm_sleep_revert()
         await asyncio.gather(self._flush_server(), self._sendspin_going_down("shutdown"))
 
     async def _announce_shutdown(self, reason: str) -> None:
@@ -172,14 +202,26 @@ class StateMixin:
             await self._check_session()
             await asyncio.sleep(SESSION_CHECK_SECONDS)
 
+    async def _start_resume(self, source: str) -> None:
+        decky.logger.info(f"Wake detected ({source})")
+        if self.lifecycle is not None:
+            self.lifecycle.start_resume()  # the shared slot: a later sleep or the unload cancels it
+        else:
+            await self._announce_resume()  # still starting: the lifecycle module does not exist yet
+
+    async def _logind_wake(self) -> None:
+        """PrepareForSleep(false). A real suspend since the last resume runs the full refresh. Otherwise the suspend was aborted
+        (only the level and the event, no refresh) or the clock tick got there first (nothing: its refresh says it)."""
+        if self._resume_gate.should_resume(self._suspended_now()):
+            await self._start_resume("logind")
+        elif (self.lifecycle is None or not self.lifecycle.resuming) and self.groups.get(POWER_GROUP) != {"state": "awake"}:
+            self._cancel_sleep_revert()
+            self._push_power("awake")  # an announced suspend that did not happen
+            self._push_event("resumed")
+
     async def _resume_loop(self) -> None:
-        wall, mono = time.time(), time.monotonic()
+        """Wake detection that does not depend on the logind monitor: always on, de-duplicated by the gate."""
         while True:
             await asyncio.sleep(RESUME_CHECK_SECONDS)
-            now_wall, now_mono = time.time(), time.monotonic()
-            if self._lifecycle_active():
-                wall, mono = now_wall, now_mono  # logind announces the resume; this is only the fallback
-                continue
-            if (now_wall - wall) - (now_mono - mono) > RESUME_JUMP_SECONDS:
-                await self._announce_resume()
-            wall, mono = now_wall, now_mono
+            if self._resume_gate.should_resume(self._suspended_now()):
+                await self._start_resume("clock")

@@ -190,6 +190,7 @@ class Plugin(
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()
+        self._cancel_sleep_revert()  # the timer of an announced sleep (synchronous)
         try:
             self._sendspin_flush_settings()  # a volume change still waiting for its two quiet seconds (synchronous file write)
         except Exception as e:  # noqa: BLE001

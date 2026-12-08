@@ -10,6 +10,7 @@ from piston_device.input import InputMixin
 from piston_device.proto import PROTOCOL_VERSION, sensors as sensor_table
 from piston_device.sensors import SensorsMixin
 from piston_device.settings import SettingsMixin
+from piston_device.lifecycle import Lifecycle, ResumeGate, suspended_now
 from piston_device.state import StateMixin, detect_session
 
 
@@ -44,12 +45,15 @@ class StateTests(unittest.IsolatedAsyncioTestCase):
     def test_push_caches_and_sends_and_snapshot_has_everything(self):
         self.h._push("sensors", {"cpu_load": 3})
         self.assertEqual(self.server.states, [("sensors", {"cpu_load": 3})])
-        self.assertEqual(self.h._snapshot(), {"sensors": {"cpu_load": 3}})
+        self.assertEqual(self.h._snapshot(), {"power": {"state": "awake"}, "sensors": {"cpu_load": 3}})
+
+    def test_a_fresh_backend_snapshot_says_awake(self):
+        self.assertEqual(Host()._snapshot(), {"power": {"state": "awake"}})
 
     def test_push_without_a_connection_still_caches(self):
         self.h.server = None
         self.h._push("a", {"x": 1})
-        self.assertEqual(self.h._snapshot(), {"a": {"x": 1}})
+        self.assertEqual(self.h._snapshot(), {"power": {"state": "awake"}, "a": {"x": 1}})
 
     async def test_device_group(self):
         info = {"interface": "enp1", "kind": "wired", "mac": "aa:bb:cc:dd:ee:ff", "broadcast": "10.0.0.255",
@@ -180,6 +184,17 @@ class AnnounceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h.server.events, [("going_to_sleep", {"reason": "suspend"}), ("shutting_down", {"reason": "shutdown"})])
         self.assertEqual(h.server.flush.await_count, 2)
 
+    async def test_sleep_pushes_the_power_level_before_the_event(self):
+        use_temp_settings_dir()
+        h = Host()
+        order = []
+        h.server = mock.Mock(flush=mock.AsyncMock())
+        h.server.push_state.side_effect = lambda name, data: order.append(("state", name, data))
+        h.server.push_event.side_effect = lambda name, data=None: order.append(("event", name))
+        await h._announce_sleep()
+        self.assertEqual(order, [("state", "power", {"state": "going_to_sleep"}), ("event", "going_to_sleep")])
+        self.assertEqual(h._snapshot()["power"], {"state": "going_to_sleep"})
+
     async def test_nothing_to_flush_without_a_server(self):
         use_temp_settings_dir()
         h = Host()
@@ -195,6 +210,54 @@ class AnnounceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(h._sleep_protected())         # monitor up but no inhibitor: our own announcement stays
         h.lifecycle.protecting = True
         self.assertTrue(h._sleep_protected())
+
+
+class SleepRevertTests(unittest.IsolatedAsyncioTestCase):
+    """The revert watchdog runs on the loop's clock, which is monotonic (frozen during a real suspend). A short interval stands
+    in for its 30 s."""
+
+    async def asyncSetUp(self):
+        use_temp_settings_dir()
+        self.h = Host()
+        self.h.server = FakeServer()
+        self.h.server.flush = mock.AsyncMock()
+        self.real_interval = state_module.SLEEP_REVERT_SECONDS
+        patch = mock.patch.object(state_module, "SLEEP_REVERT_SECONDS", 0.02)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.h._cancel_sleep_revert)
+
+    async def test_the_timer_is_thirty_seconds_on_the_loop_clock(self):
+        self.assertEqual(self.real_interval, 30)
+        before = asyncio.get_running_loop().time()             # the loop's clock is time.monotonic()
+        await self.h._announce_sleep()
+        self.assertAlmostEqual(self.h._sleep_revert.when() - before, 0.02, delta=0.01)
+
+    async def test_an_announced_sleep_that_did_not_happen_is_reverted_once(self):
+        await self.h._announce_sleep()
+        with self.assertLogs("decky-test", "WARNING") as logs:
+            await asyncio.sleep(0.1)
+        self.assertEqual(sum("did not happen" in m for m in logs.output), 1)
+        self.assertEqual(self.h.server.states, [("power", {"state": "going_to_sleep"}), ("power", {"state": "awake"})])
+        self.assertEqual([e[0] for e in self.h.server.events], ["going_to_sleep", "resumed"])
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(self.h.server.events), 2)         # once
+
+    async def test_an_aborted_suspend_seen_by_logind_cancels_it(self):
+        await self.h._announce_sleep()
+        await self.h._logind_wake()                            # PrepareForSleep(false) with no time spent suspended
+        await asyncio.sleep(0.1)
+        self.assertEqual([e[0] for e in self.h.server.events], ["going_to_sleep", "resumed"])
+        self.assertIsNone(self.h._sleep_revert)
+
+    async def test_a_new_announcement_restarts_the_timer_instead_of_adding_one(self):
+        await self.h._announce_sleep()
+        first = self.h._sleep_revert
+        await self.h._announce_sleep()
+        self.assertTrue(first.cancelled())
+        with self.assertLogs("decky-test", "WARNING"):
+            await asyncio.sleep(0.1)
+        self.assertEqual([e[0] for e in self.h.server.events], ["going_to_sleep", "going_to_sleep", "resumed"])
 
 
 class HoldTests(unittest.TestCase):
@@ -226,53 +289,128 @@ class HoldTests(unittest.TestCase):
         self.assertEqual(self.h.server.states, [("x", {"v": 1})])
 
 
+class ResumeGateTests(unittest.TestCase):
+    def test_only_a_new_suspend_beyond_the_threshold_opens_the_gate_once(self):
+        gate = ResumeGate(10.0)
+        self.assertFalse(gate.should_resume(10.0))
+        self.assertFalse(gate.should_resume(12.0))                  # exactly the threshold is not a suspend
+        self.assertTrue(gate.should_resume(12.5))
+        self.assertFalse(gate.should_resume(12.5))                  # the same suspension is seen once
+        self.assertFalse(gate.should_resume(14.0))
+        self.assertTrue(gate.should_resume(100.0))
+
+    def test_the_real_clock_reading_works_here(self):
+        self.assertGreaterEqual(suspended_now(), -0.01)
+
+
 class ResumeTests(unittest.IsolatedAsyncioTestCase):
-    async def test_a_wall_clock_jump_is_a_resume(self):
+    """The two wake sources, logind's PrepareForSleep(false) and the clock tick, de-duplicated by the gate."""
+
+    async def asyncSetUp(self):
         use_temp_settings_dir()
-        h = Host()
-        announced = []
+        self.offset = 0.0
+        self.h = Host()
+        self.h._suspended_now = lambda: self.offset
+        self.h._resume_gate = ResumeGate(self.offset)
+        self.h.server = FakeServer()
+        self.resumes, self.release = [], asyncio.Event()
 
-        async def announce():
-            announced.append(1)
+        async def refresh():
+            self.resumes.append(1)
+            self.h._push_power("awake")
+            await self.release.wait()
+            self.h._push_event("resumed")
 
-        h._announce_resume = announce
-        walls = iter([1000.0, 1002.0, 1500.0, 1502.0, 1504.0])  # the third reading jumps ~500 s
-        monos = iter([50.0, 52.0, 54.0, 56.0, 58.0])
+        inhibitor = mock.Mock(returncode=None)
+        inhibitor.stdin = mock.Mock()
+        inhibitor.wait = mock.AsyncMock(return_value=0)
+        self.lc = Lifecycle(on_sleep=self.h._announce_sleep, on_shutdown=mock.AsyncMock(), on_resume=refresh,
+                            on_wake=self.h._logind_wake, spawn=mock.AsyncMock(return_value=inhibitor), reap=lambda: 0)
+        self.h.lifecycle = self.lc
+        self.addCleanup(self.lc.abort)
+
+    async def tick(self, times=1):
+        """Run the clock fallback for `times` ticks."""
         sleeps = []
 
-        async def fake_sleep(s):
-            sleeps.append(s)
-            if len(sleeps) > 3:
+        async def fake_sleep(_seconds):
+            sleeps.append(1)
+            if len(sleeps) > times:
                 raise asyncio.CancelledError
 
-        with mock.patch.object(state_module.time, "time", lambda: next(walls)), \
-                mock.patch.object(state_module.time, "monotonic", lambda: next(monos)), \
-                mock.patch.object(state_module.asyncio, "sleep", fake_sleep):
+        with mock.patch.object(state_module.asyncio, "sleep", fake_sleep):
             with self.assertRaises(asyncio.CancelledError):
-                await h._resume_loop()
-        self.assertEqual(announced, [1])
+                await self.h._resume_loop()
 
-    async def test_the_wall_clock_fallback_stays_quiet_while_logind_announces_resumes(self):
-        use_temp_settings_dir()
-        h = Host()
-        h.loop = asyncio.get_running_loop()
-        h.server = FakeServer()
-        h.lifecycle = mock.Mock(active=True, protecting=True)
-        walls = iter([1000.0, 1500.0, 1502.0, 1504.0])          # the second reading jumps ~500 s
-        monos = iter([50.0, 52.0, 54.0, 56.0])
-        sleeps = []
+    async def settle(self):
+        for _ in range(5):
+            await asyncio.sleep(0)
 
-        async def fake_sleep(s):
-            sleeps.append(s)
-            if len(sleeps) > 2:
-                raise asyncio.CancelledError
+    def suspend(self, seconds=500.0):
+        self.h.groups["power"] = {"state": "going_to_sleep"}
+        self.offset += seconds
 
-        with mock.patch.object(state_module.time, "time", lambda: next(walls)), \
-                mock.patch.object(state_module.time, "monotonic", lambda: next(monos)), \
-                mock.patch.object(state_module.asyncio, "sleep", fake_sleep):
-            with self.assertRaises(asyncio.CancelledError):
-                await h._resume_loop()
-        self.assertEqual(h.server.events, [])
+    async def test_logind_first_then_the_tick_runs_one_resume(self):
+        self.suspend()
+        await self.lc._handle("PrepareForSleep", False)
+        await self.settle()                                    # the refresh is running when the tick comes
+        await self.tick()
+        await self.settle()
+        self.assertEqual(self.resumes, [1])
+        self.release.set()
+        await self.settle()
+        self.assertEqual(self.h.server.events, [("resumed", None)])
+
+    async def test_the_tick_first_then_logind_runs_one_resume_and_one_resumed(self):
+        self.suspend()
+        await self.tick()
+        await self.settle()
+        await self.lc._handle("PrepareForSleep", False)       # arrives while the refresh runs: nothing extra
+        self.release.set()
+        await self.settle()
+        await self.lc._handle("PrepareForSleep", False)       # or after it: the level is already awake, nothing to correct
+        self.assertEqual(self.resumes, [1])
+        self.assertEqual(self.h.server.events, [("resumed", None)])
+
+    async def test_logind_wake_without_a_suspend_sends_only_the_level_and_resumed(self):
+        self.h.groups["power"] = {"state": "going_to_sleep"}  # announced, but the suspend was aborted
+        await self.lc._handle("PrepareForSleep", False)
+        await self.settle()
+        self.assertEqual(self.resumes, [])
+        self.assertEqual(self.h.server.states, [("power", {"state": "awake"})])
+        self.assertEqual(self.h.server.events, [("resumed", None)])
+
+    async def test_a_stalled_event_loop_is_not_a_resume(self):
+        await self.tick()                                       # both clocks ran on during the stall: no offset change
+        await self.lc._handle("PrepareForSleep", False)
+        await self.tick(3)
+        await self.settle()
+        self.assertEqual(self.resumes, [])
+        self.assertEqual(self.h.server.events, [])
+
+    async def test_with_the_monitor_down_the_tick_alone_runs_the_resume(self):
+        self.assertFalse(self.lc.active)                       # never started: no signal will come
+        self.suspend()
+        await self.tick(3)
+        await self.settle()
+        self.assertEqual(self.resumes, [1])
+
+    async def test_before_the_lifecycle_module_exists_the_tick_runs_the_refresh_itself(self):
+        self.h.lifecycle = None
+        self.h._announce_resume = mock.AsyncMock()
+        self.suspend()
+        await self.tick()
+        self.h._announce_resume.assert_awaited_once()
+
+    async def test_unload_during_a_resume_cancels_it_at_once(self):
+        self.suspend()
+        await self.tick()
+        await self.settle()
+        task = self.lc._resume_task
+        self.lc.abort()                                        # what _unload_now calls: synchronous
+        await self.settle()
+        self.assertTrue(task.cancelled())
+        self.assertEqual(self.h.server.events, [])
 
 
 class EnableCommandTests(unittest.TestCase):

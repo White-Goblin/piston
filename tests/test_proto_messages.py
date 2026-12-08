@@ -181,6 +181,20 @@ class SendspinShapeTests(unittest.TestCase):
             self.assertEqual(cm.exception.code, m.BAD_REQUEST)
 
 
+class PowerShapeTests(unittest.TestCase):
+    def test_both_states_are_accepted_and_extra_keys_dropped(self):
+        self.assertEqual(m.POWER_GROUP, "power")
+        for state in ("awake", "going_to_sleep"):
+            self.assertEqual(m.power_group({"state": state}), {"state": state})
+        self.assertEqual(m.power_group({"state": "awake", "since": 3}), {"state": "awake"})
+
+    def test_missing_or_unknown_state_raises_bad_request(self):
+        for data in (None, [], {}, {"state": None}, {"state": "asleep"}, {"state": "shutting_down"}, {"state": 1}):
+            with self.assertRaises(m.ProtocolError, msg=repr(data)) as cm:
+                m.power_group(data)
+            self.assertEqual(cm.exception.code, m.BAD_REQUEST)
+
+
 class InputFrameTests(unittest.TestCase):
     GOOD = [
         {"k": "move", "dx": 3.5, "dy": -2},

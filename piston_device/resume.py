@@ -8,7 +8,9 @@ order matters because the wired network needs 9-14 s to come back after a resume
 3. restart the mDNS advertisement and re-read the network and Wake on LAN facts once the network is up;
 4. send the groups that changed, and `resumed` last, so the first live frame follows fresh data.
 
-Pushes are held during steps 2-3 and sent in step 4. A read that fails or takes too long is skipped, not fatal.
+`power = awake` is pushed first, inside the hold. Pushes are held during steps 1-3 and sent in step 4, which runs in a
+`finally`: `resumed` goes out even when something raised (not when a new sleep cancelled the refresh). A read that fails
+or takes too long is skipped, not fatal.
 """
 import asyncio
 
@@ -25,13 +27,17 @@ APP_SYNC_RETRY = 1.0
 class ResumeMixin:
     async def _announce_resume(self) -> None:
         decky.logger.info("Resumed from suspend")
-        if getattr(self, "pip_sessions", None):
-            # The stream cannot survive the suspend (the network went away): drop the overlay and the relay session
-            self._pip_close_all(notify=True)
-            await decky.emit("pip", {"action": "hide"})
+        self._cancel_sleep_revert()  # the sleep happened (or this refresh says awake anyway)
         before = dict(self.groups)
         token = self._hold_pushes()
+        cancelled = False
         try:
+            # First: a snapshot taken by a connection that arrives during the refresh already says awake
+            self._push_power("awake")
+            if getattr(self, "pip_sessions", None):
+                # The stream cannot survive the suspend (the network went away): drop the overlay and the relay session
+                self._pip_close_all(notify=True)
+                await decky.emit("pip", {"action": "hide"})
             ready = False
 
             async def network() -> None:
@@ -45,9 +51,13 @@ class ResumeMixin:
             self._restart_advertiser()
             if ready:
                 await self._resume_read("device", self._push_device)
+        except asyncio.CancelledError:
+            cancelled = True  # another sleep: it announces itself right after, so no `resumed` in between
+            raise
         finally:
-            self._release_pushes(token, before)  # also when cancelled by another sleep: nothing stays held
-        self._push_event("resumed")
+            self._release_pushes(token, before)  # always: nothing stays held and `power = awake` goes out
+            if not cancelled:
+                self._push_event("resumed")  # also when something above raised
         hook = getattr(self, "_sendspin_wake", None)
         if hook is not None:
             self._sendspin_wake_task = asyncio.get_running_loop().create_task(hook())  # in the background: HA is not kept waiting
