@@ -45,6 +45,7 @@ Standard library only (see the device-code rule in [architecture.md](architectur
 - `input_api.py`, `input_status.py`: the websocket API behind the remote card, and what the card may do right now.
 - `card.py`, `www/piston-remote-card.js`: the remote card and the code that serves it (no build step).
 - `wol.py`: sends the Wake on LAN packet.
+- `reconcile.py`: tells a resync's answer from ordinary pushes and counts the corrections it makes (diagnostics).
 - `unreachable.py`, `diagnostics.py`: the long-unreachable repair issue and diagnostics download.
 - `const.py`, `_compat.py`: constants (including `FIRST_LANE_VERSION`) and the voluptuous/probatio shim.
 - `proto/`: the copy of the shared protocol. Never edit.

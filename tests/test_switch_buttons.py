@@ -1,8 +1,10 @@
 import unittest
+from unittest import mock
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
-from custom_components.piston.button import BUTTONS, DeckyPowerButton
+from custom_components.piston.button import BUTTONS, DeckyPowerButton, DeckyWakeButton
+from custom_components.piston.client import AuthFailed, VersionSkew
 from custom_components.piston.switch import DesktopModeSwitch
 from .entityutil import connect, make_coordinator
 
@@ -58,3 +60,52 @@ class ButtonTests(unittest.IsolatedAsyncioTestCase):
         coord.client.connected = False
         with self.assertRaises(HomeAssistantError):
             await DeckyPowerButton(coord, "restart_steam", "restart_steam").async_press()
+
+
+class WakeButtonTests(unittest.IsolatedAsyncioTestCase):
+    MAC = "aa:bb:cc:dd:ee:ff"
+
+    async def test_available_whenever_a_mac_is_known_whatever_the_connection_says(self):
+        coord = make_coordinator(data={"mac": self.MAC})
+        button = DeckyWakeButton(coord)
+        self.assertTrue(button.available)                       # never connected, power unknown
+        coord.on_problem(AuthFailed("rejected"))
+        self.assertTrue(button.available)                       # the media player is unavailable now
+        coord.on_problem(VersionSkew("old"))
+        self.assertTrue(button.available)
+        coord.problem = None
+        connect(coord)
+        coord.on_event("going_to_sleep", {})
+        self.assertTrue(button.available)
+
+    async def test_the_mac_from_the_device_group_is_enough(self):
+        coord = make_coordinator()
+        button = DeckyWakeButton(coord)
+        self.assertFalse(button.available)                      # no MAC anywhere: nothing it could do
+        coord.on_state("device", {"mac": self.MAC})
+        self.assertTrue(button.available)
+
+    async def test_press_sends_the_magic_packet_through_the_shared_helper(self):
+        coord = make_coordinator(data={"mac": self.MAC})
+        coord.on_problem(AuthFailed("rejected"))
+        with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as send:
+            await DeckyWakeButton(coord).async_press()
+        send.assert_awaited_once_with(self.MAC, "255.255.255.255")
+
+    async def test_press_without_a_mac_is_a_user_error(self):
+        with self.assertRaises(ServiceValidationError):
+            await DeckyWakeButton(make_coordinator()).async_press()
+
+    async def test_key_translation_icon_and_unique_id(self):
+        button = DeckyWakeButton(make_coordinator())
+        self.assertEqual((button._attr_translation_key, button._attr_icon, button._attr_unique_id),
+                         ("wake", "mdi:power", "dev123abc456_wake"))
+        self.assertIsNone(getattr(button, "_attr_device_class", None))  # no restart class, unlike the restart buttons
+
+    async def test_setup_adds_it_with_the_restart_buttons(self):
+        from custom_components.piston import button as platform
+        coord = make_coordinator()
+        coord.entry.runtime_data = coord
+        added = []
+        await platform.async_setup_entry(None, coord.entry, added.extend)
+        self.assertEqual([type(b).__name__ for b in added], ["DeckyPowerButton"] * len(BUTTONS) + ["DeckyWakeButton"])

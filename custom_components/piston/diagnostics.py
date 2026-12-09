@@ -79,6 +79,7 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict[str, Any]:
             "auto_update": coordinator.auto_update, "state": coordinator.update_state, "skewed": coordinator.skewed,
             "last_failure": coordinator.update_latch,
         },
+        "reconciliation": coordinator.reconciliation.as_dict(),
         "groups": _private_media(_anonymous_controllers(coordinator.groups)),
     }
     return async_redact_data(_plain(report), TO_REDACT)

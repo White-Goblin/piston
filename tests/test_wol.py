@@ -1,7 +1,7 @@
 import unittest
 from unittest import mock
 
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.piston import wol
 from custom_components.piston.media_player import DeckyMediaPlayer
@@ -49,13 +49,13 @@ class TurnOnTests(unittest.IsolatedAsyncioTestCase):
         coord.on_state("device", {"mac": "aa:bb:cc:dd:ee:ff", "broadcast": "10.0.0.255"})
         coord.on_event("going_to_sleep", {})
         coord.on_connection(False)
-        with mock.patch("custom_components.piston.media_player.send_magic_packet", mock.AsyncMock()) as send:
+        with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as send:
             await DeckyMediaPlayer(coord).async_turn_on()
         send.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "10.0.0.255")
 
     async def test_uses_the_stored_mac_when_the_device_never_connected_this_run(self):
         coord = make_coordinator(data={"mac": "11:22:33:44:55:66"})
-        with mock.patch("custom_components.piston.media_player.send_magic_packet", mock.AsyncMock()) as send:
+        with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as send:
             await DeckyMediaPlayer(coord).async_turn_on()
         send.assert_awaited_once_with("11:22:33:44:55:66", "255.255.255.255")
 
@@ -64,25 +64,39 @@ class TurnOnTests(unittest.IsolatedAsyncioTestCase):
         connect(coord, device={"mac": "aa:bb:cc:dd:ee:ff", "broadcast": "10.0.0.255"})
         coord.on_event("going_to_sleep", {})  # connected is still True, the device is asleep
         self.assertTrue(coord.connected)
-        with mock.patch("custom_components.piston.media_player.send_magic_packet", mock.AsyncMock()) as send:
+        with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as send:
             await DeckyMediaPlayer(coord).async_turn_on()
         send.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "10.0.0.255")
 
-    async def test_turn_on_while_connected_does_nothing(self):
+    async def test_turn_on_while_connected_and_online_still_sends_the_packet(self):
         coord = make_coordinator()
         connect(coord, device={"mac": "aa:bb:cc:dd:ee:ff"})
-        with mock.patch("custom_components.piston.media_player.send_magic_packet", mock.AsyncMock()) as send:
+        self.assertTrue(coord.online)                         # HA believes it is awake: that belief may be wrong
+        with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as send:
             await DeckyMediaPlayer(coord).async_turn_on()
-        send.assert_not_awaited()
+        send.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "255.255.255.255")
+
+    async def test_an_unusable_mac_is_a_user_error(self):
+        coord = make_coordinator(data={"mac": "not-a-mac"})
+        with self.assertRaises(HomeAssistantError) as cm:
+            await DeckyMediaPlayer(coord).async_turn_on()
+        self.assertIn("wake packet", str(cm.exception))
+
+    async def test_known_mac_prefers_the_device_group(self):
+        coord = make_coordinator(data={"mac": "11:22:33:44:55:66"})
+        self.assertEqual(wol.known_mac(coord), "11:22:33:44:55:66")
+        coord.on_state("device", {"mac": "aa:bb:cc:dd:ee:ff"})
+        self.assertEqual(wol.known_mac(coord), "aa:bb:cc:dd:ee:ff")
+        self.assertIsNone(wol.known_mac(make_coordinator()))
 
     async def test_unknown_mac_is_a_clear_error(self):
-        with self.assertRaises(HomeAssistantError) as cm:
+        with self.assertRaises(ServiceValidationError) as cm:
             await DeckyMediaPlayer(make_coordinator()).async_turn_on()
         self.assertIn("MAC", str(cm.exception))
 
     async def test_socket_errors_become_user_errors(self):
         coord = make_coordinator(data={"mac": "11:22:33:44:55:66"})
-        with mock.patch("custom_components.piston.media_player.send_magic_packet",
+        with mock.patch("custom_components.piston.wol.send_magic_packet",
                         mock.AsyncMock(side_effect=OSError("network unreachable"))):
             with self.assertRaises(HomeAssistantError):
                 await DeckyMediaPlayer(coord).async_turn_on()

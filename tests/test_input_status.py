@@ -31,6 +31,7 @@ class StatusFunctionTests(unittest.TestCase):
 
     def test_a_silent_drop_is_unreachable_until_the_off_timer_fires(self):
         self.assertEqual(status(connected=False), s.UNREACHABLE)
+        self.assertEqual(status(power="unknown", connected=False), s.UNREACHABLE)
 
     def test_a_pairing_problem_is_unreachable(self):
         self.assertEqual(status(connected=False, problem="auth", power="off"), s.UNREACHABLE)
@@ -66,6 +67,13 @@ class StatusFunctionTests(unittest.TestCase):
 
 
 class CoordinatorInputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_coordinator_that_never_connected_is_unreachable_then_device_off(self):
+        coord = make_coordinator()
+        self.addCleanup(coord.shutdown)
+        self.assertEqual((coord.power, coord.input_status), ("unknown", s.UNREACHABLE))
+        coord._timed_out()
+        self.assertEqual((coord.power, coord.input_status), ("off", s.DEVICE_OFF))
+
     async def test_listeners_fire_on_a_change_only(self):
         coord = make_coordinator()
         self.addCleanup(coord.shutdown)

@@ -65,7 +65,7 @@ The TCP connection usually survives a suspend, so the integration normally gets 
 
 ## How the integration reconnects
 
-When a connection ends the integration keeps trying to reconnect: every 5 seconds for the first 10 minutes, then every 30 seconds, with a 2 second timeout for each attempt. It also reconnects at once when the device announces itself on mDNS (a wake produces such an announcement) and then follows an address change if there is one. A rejected secret stops the attempts and starts a re-pairing flow; a version mismatch retries every 60 seconds and raises a Repairs item. Home Assistant stores the structure it knows (apps, controllers, sensor names, device facts and the time of the last connection) so entities exist again after a restart, with values unknown until the device reports.
+When a connection ends the integration keeps trying to reconnect: every 5 seconds for the first 10 minutes, then every 10 seconds, with a 2 second timeout for each attempt. It also reconnects at once when the device announces itself on mDNS (a wake produces such an announcement) and then follows an address change if there is one. A rejected secret stops the attempts and starts a re-pairing flow; a version mismatch retries every 60 seconds and raises a Repairs item. Home Assistant stores the structure it knows (apps, controllers, sensor names, device facts and the time of the last connection) so entities exist again after a restart, with values unknown until the device reports.
 
 ## Picture-in-picture signalling
 

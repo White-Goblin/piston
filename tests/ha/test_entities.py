@@ -39,6 +39,22 @@ async def test_media_player_follows_the_device(hass, loaded, device, state, wait
     assert state("switch.box_desktop_mode") == "unavailable"
 
 
+async def test_a_lost_resumed_edge_is_healed_by_the_power_group(hass, loaded, device, state, wait_until):
+    device.push("power", {"state": "awake"})
+    device.push("power", {"state": "going_to_sleep"})                # announced sleep, no event (an older edge path lost)
+    await settle(hass, wait_until, lambda: state("media_player.box") == "standby")
+    device.push("power", {"state": "awake"})                         # the device woke; `resumed` never arrives
+    await settle(hass, wait_until, lambda: state("media_player.box") == "idle")
+
+
+async def test_a_live_frame_while_standby_resyncs_and_the_snapshot_heals_it(hass, loaded, device, state, wait_until):
+    device.event("going_to_sleep", {"reason": "suspend"})
+    await settle(hass, wait_until, lambda: state("media_player.box") == "standby")
+    device.groups["power"] = {"state": "awake"}                      # awake again, but neither the push nor `resumed` arrived
+    device.push("sensors", {"cpu_load": 4})                          # a live frame contradicts standby: HA asks for a resync
+    await settle(hass, wait_until, lambda: state("media_player.box") == "idle")
+
+
 async def test_sources_launch_apps_and_steam_quits_the_running_one(hass, loaded, device, wait_until):
     device.push("apps", RUNNING)
     await wait_until(lambda: hass.states.get("media_player.box").state == "playing")
@@ -84,21 +100,21 @@ async def test_turn_off_sleeps_or_shuts_down_as_configured(hass, config_entry, l
     assert device.sent("power") == [{"action": "suspend"}, {"action": "shutdown"}]
 
 
-async def test_turn_on_sends_wake_on_lan_only_when_the_device_is_not_already_awake(hass, loaded, device, wait_until):
-    with mock.patch("custom_components.piston.media_player.send_magic_packet", mock.AsyncMock()) as wake:
+async def test_turn_on_always_sends_wake_on_lan(hass, loaded, device, wait_until):
+    with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as wake:
         await call(hass, "media_player", "turn_on", "media_player.box")
-        wake.assert_not_awaited()                                   # connected and awake
+        wake.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "10.0.0.255")   # connected and awake: sent anyway (HA may be wrong)
         device.event("going_to_sleep", {"reason": "suspend"})
         await wait_until(lambda: hass.states.get("media_player.box").state == "standby")
         await call(hass, "media_player", "turn_on", "media_player.box")      # available while asleep: this is what keeps Wake on LAN working
-        wake.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "10.0.0.255")
+        assert wake.await_count == 2
 
 
 async def test_turn_on_reports_a_failed_wake_packet(hass, loaded, device, wait_until):
     device.event("going_to_sleep", {"reason": "suspend"})
     await wait_until(lambda: hass.states.get("media_player.box").state == "standby")
     boom = mock.AsyncMock(side_effect=OSError("network unreachable"))
-    with mock.patch("custom_components.piston.media_player.send_magic_packet", boom):
+    with mock.patch("custom_components.piston.wol.send_magic_packet", boom):
         with pytest.raises(HomeAssistantError, match="wake packet"):
             await call(hass, "media_player", "turn_on", "media_player.box")
 
@@ -131,6 +147,13 @@ async def test_desktop_mode_switch(hass, loaded, device, state, wait_until):
     assert device.sent("power") == [{"action": "desktop"}, {"action": "game"}]
     device.push("device", {**device.groups["device"], "session": "desktop"})
     await settle(hass, wait_until, lambda: state("switch.box_desktop_mode") == "on")
+
+
+async def test_the_wake_button_sends_the_magic_packet(hass, loaded, device):
+    assert hass.states.get("button.box_wake").state != "unavailable"
+    with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as wake:
+        await call(hass, "button", "press", "button.box_wake")
+    wake.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "10.0.0.255")
 
 
 async def test_restart_buttons(hass, loaded, device):

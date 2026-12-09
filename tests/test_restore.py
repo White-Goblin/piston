@@ -42,7 +42,7 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coord.groups["sensors"], {"cpu_load": None, "uptime": None})
         self.assertEqual(coord.groups["apps"], {"apps": [{"appid": "1", "name": "A"}]})
         self.assertEqual(coord.restored, set(STORED))
-        self.assertEqual(coord.power, "off")                       # the power state is never restored
+        self.assertEqual(coord.power, "unknown")                   # the power state is never restored
 
     async def test_the_first_live_frame_of_a_group_replaces_it_and_clears_only_its_flag(self):
         coord = restored_coordinator()
@@ -88,10 +88,12 @@ class RestoreTests(unittest.IsolatedAsyncioTestCase):
         (player,) = adders["media_player"].entities
         self.assertEqual(player.source_list, ["Steam", "A"])        # the offered apps are known
 
-    async def test_the_media_player_is_off_with_no_running_app_volume_or_source(self):
+    async def test_the_media_player_is_unknown_with_no_running_app_volume_or_source(self):
         coord = restored_coordinator()
         (player,) = (await create_entities(coord))["media_player"].entities
-        self.assertEqual((player.state, player.available), (S.OFF, True))
+        self.assertEqual((player.state, player.available), (None, True))   # unknown until it connects or times out
+        coord._timed_out()
+        self.assertEqual(player.state, S.OFF)
         self.assertEqual((player.source, player.media_title, player.app_name, player.volume_level, player.is_volume_muted),
                          (None, None, None, None, None))
         self.assertTrue(player.supported_features & F.VOLUME_SET)   # the audio mode is a stable fact

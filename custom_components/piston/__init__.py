@@ -118,7 +118,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         bytes.fromhex(data[CONF_SECRET]), on_state=coordinator.on_state, on_event=coordinator.on_event,
         on_connection=on_connection, on_problem=on_problem,
         on_hello=coordinator.on_hello, on_update_status=coordinator.on_update_status,
-        on_lane_closed=coordinator.on_lane_closed,
+        on_lane_closed=coordinator.on_lane_closed, on_resync=coordinator.on_resync,
         resolver=lambda: resolve_address(hass, data[CONF_DEVICE_ID]))
     coordinator.client = client
     saved = await store.async_load()  # before the client starts and before any entity is created

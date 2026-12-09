@@ -41,6 +41,7 @@ def input_status(*, power: str, connected: bool, sleeping: bool, skewed: str | N
     if not connected:
         if problem is not None:
             return UNREACHABLE
+        # "unknown" (not connected since Home Assistant started, or a silent drop) is unreachable, not off
         return DEVICE_OFF if power in ("off", "standby") or sleeping else UNREACHABLE
     if sleeping or power != "on":
         return DEVICE_OFF

@@ -27,6 +27,31 @@ def populated():
     return coord
 
 
+class ReconciliationDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_counters_and_the_last_correction_are_reported(self):
+        coord = populated()
+        coord.on_state("power", {"state": "going_to_sleep"})
+        coord.on_resync()
+        with self.assertLogs("custom_components.piston.coordinator", "WARNING"):
+            coord.on_state("power", {"state": "awake"})
+        coord.on_resync()
+        coord.on_state("sensors", {"cpu_load": 9, "ip": HOST})
+        report = await async_get_config_entry_diagnostics(None, coord.entry)
+        section = report["reconciliation"]
+        self.assertEqual((section["power_corrections"], section["group_corrections"], section["resyncs_requested"]),
+                         (1, {"sensors": 1}, 0))
+        self.assertEqual({k: section["last_correction"][k] for k in ("kind", "had", "now")},
+                         {"kind": "power", "had": "standby", "now": "on"})
+        self.assertIsInstance(section["last_correction"]["at"], str)
+        json.dumps(report)
+        self.assertNotIn(HOST, json.dumps(report))
+
+    async def test_a_fresh_entry_reports_zeroes(self):
+        report = await async_get_config_entry_diagnostics(None, populated().entry)
+        self.assertEqual(report["reconciliation"], {"power_corrections": 0, "group_corrections": {},
+                                                    "last_correction": None, "resyncs_requested": 0})
+
+
 class SendspinDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_sendspin_status_is_included_and_addresses_in_its_error_are_removed(self):
         coord = populated()

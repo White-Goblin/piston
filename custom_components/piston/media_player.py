@@ -7,12 +7,12 @@ from homeassistant.components.media_player import (
     MediaPlayerDeviceClass, MediaPlayerEntity, MediaPlayerEntityFeature, MediaPlayerState, MediaType,
 )
 
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 
 from .artwork import ArtworkFetcher
-from .const import CONF_MAC, OPT_TURN_OFF
+from .const import OPT_TURN_OFF
 from .entity import DeckyEntity
-from .wol import send_magic_packet
+from .wol import async_wake
 
 # Not limited on purpose: the device runs commands one at a time and a newer launch replaces a queued older
 # one (last command wins); serializing the calls here would make the second wait for the first instead.
@@ -43,7 +43,7 @@ class DeckyMediaPlayer(DeckyEntity, MediaPlayerEntity):
 
     @property
     def available(self) -> bool:
-        # Off and standby are states, not unavailability: Home Assistant refuses service calls to an unavailable
+        # Off, standby and unknown are states, not unavailability: Home Assistant refuses service calls to an unavailable
         # entity, and turn_on (Wake on LAN) has to keep working. Only a real problem makes it unavailable.
         return self.coordinator.problem is None
 
@@ -65,6 +65,8 @@ class DeckyMediaPlayer(DeckyEntity, MediaPlayerEntity):
     @property
     def state(self):
         power = self.coordinator.power
+        if power == "unknown":
+            return None  # not connected since Home Assistant started, or a silent drop: awake, asleep or off
         if power == "off":
             return MediaPlayerState.OFF
         if power == "standby":
@@ -180,17 +182,9 @@ class DeckyMediaPlayer(DeckyEntity, MediaPlayerEntity):
     # --- commands -------------------------------------------------------------
 
     async def async_turn_on(self) -> None:
-        """Wake the device with a magic packet (works from standby and, if the hardware allows, from off)."""
-        if self.coordinator.power == "on" and self.coordinator.online:
-            return  # already awake
-        device = self.coordinator.groups.get("device", {})
-        mac = device.get("mac") or self.coordinator.entry.data.get(CONF_MAC)
-        if not mac:
-            raise ServiceValidationError("The device's MAC address is not known yet. Turn it on once by hand while connected.")
-        try:
-            await send_magic_packet(mac, device.get("broadcast") or "255.255.255.255")
-        except (OSError, ValueError) as e:
-            raise HomeAssistantError(f"Could not send the wake packet: {e}") from None
+        """Wake the device with a magic packet (works from standby and, if the hardware allows, from off). Sent even when
+        the device looks awake: if Home Assistant's view is wrong, a skipped wake would leave it asleep."""
+        await async_wake(self.coordinator)
 
     async def async_turn_off(self) -> None:
         action = "shutdown" if self.coordinator.options[OPT_TURN_OFF] == "shutdown" else "suspend"

@@ -70,7 +70,11 @@ async def test_after_a_restart_entities_come_from_the_stored_state_before_the_de
     await hass.async_block_till_done()
     coordinator = config_entry.runtime_data
     assert not coordinator.connected
-    assert hass.states.get("media_player.box").state == "off"        # off, not unavailable: turn_on must still work
+    assert hass.states.get("media_player.box").state == "unknown"    # unknown, not unavailable: turn_on must still work
+    coordinator._off_handle.cancel()
+    coordinator._timed_out()                                          # nothing connected within the off timeout
+    await hass.async_block_till_done()
+    assert hass.states.get("media_player.box").state == "off"
     assert hass.states.get("sensor.box_cpu_load").state == "unavailable"
     assert hass.states.get("media_player.box").attributes["source_list"] == ["Steam", "A"]
     assert await hass.config_entries.async_unload(config_entry.entry_id)

@@ -32,11 +32,21 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.notified = 0
         self.coord.async_add_listener(lambda: setattr(self, "notified", self.notified + 1))
 
-    async def test_never_seen_device_is_off_and_entities_unavailable(self):
-        self.assertEqual((self.coord.power, self.coord.connected), ("off", False))
+    async def test_never_seen_device_is_unknown_then_off_after_the_timeout(self):
+        self.assertEqual((self.coord.power, self.coord.connected), ("unknown", False))
         sensor = ConnectivitySensor(self.coord)
         self.assertFalse(sensor.is_on)
         self.assertTrue(sensor.available)  # connectivity stays available so it can say "off"
+        self.assertIsNotNone(self.coord._off_handle)
+        await asyncio.sleep(0.25)
+        self.assertEqual(self.coord.power, "off")
+
+    async def test_a_connection_before_the_timeout_is_on_and_stops_the_timer(self):
+        self.coord.on_connection(True)
+        self.assertEqual(self.coord.power, "on")
+        self.assertIsNone(self.coord._off_handle)
+        await asyncio.sleep(0.25)
+        self.assertEqual(self.coord.power, "on")
 
     async def test_a_group_the_integration_has_no_entities_for_is_kept_and_harmless(self):
         # The protocol grows by adding groups (sendspin): an older integration must carry on when one arrives
@@ -115,7 +125,7 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_silent_drop_becomes_off_after_the_timeout(self):
         self.coord.on_connection(True)
         self.coord.on_connection(False)
-        self.assertEqual(self.coord.power, "on")           # kept until the timeout
+        self.assertEqual(self.coord.power, "unknown")      # awake, asleep or off: not known until the timeout
         self.assertIsNotNone(self.coord._off_handle)
         await asyncio.sleep(0.25)
         self.assertEqual(self.coord.power, "off")
@@ -132,6 +142,15 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         messages = [m.split(":", 2)[-1] for m in logs.output]
         self.assertEqual(sum("unavailable" in m for m in messages), 1)
         self.assertEqual(sum("back online" in m for m in messages), 1)
+
+    async def test_a_silent_drop_is_logged_once_through_unknown_and_off(self):
+        with self.assertLogs(self.LOGGER, "INFO") as logs:
+            self.coord.on_connection(True)
+            self.coord.on_connection(False)                # unknown: unavailable
+            await asyncio.sleep(0.25)                      # unknown -> off: not logged again
+        self.assertEqual(self.coord.power, "off")
+        self.assertEqual(sum("unavailable" in m for m in logs.output), 1)
+        self.assertIn("unavailable (unknown)", logs.output[-1])
 
     async def test_after_shutdown_a_late_connection_loss_starts_no_timer(self):
         self.coord.on_connection(True)
@@ -184,10 +203,10 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.coord.on_event("resumed", {})
         self.assertEqual((sensor.is_on, button.available), (True, True))
 
-    async def test_silent_drop_keeps_state_until_the_timeout_then_off(self):
+    async def test_silent_drop_is_unknown_until_the_timeout_then_off(self):
         self.coord.on_connection(True)
         self.coord.on_connection(False)
-        self.assertEqual(self.coord.power, "on")
+        self.assertEqual(self.coord.power, "unknown")
         await asyncio.sleep(0.25)
         self.assertEqual(self.coord.power, "off")
 
@@ -197,6 +216,190 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.coord.on_connection(False)
         self.coord.on_connection(True)
         self.assertEqual((self.coord.power, self.coord.sleeping), ("on", False))
+
+    # --- the power level group (status hardening) ---------------------------------------------------
+
+    def asleep_with_client(self):
+        self.coord.client = mock.Mock()
+        self.coord.on_connection(True)
+        self.coord.on_event("going_to_sleep", {"reason": "suspend"})
+        return self.coord.client
+
+    async def test_a_power_frame_heals_a_lost_resumed_edge(self):
+        from custom_components.piston.media_player import DeckyMediaPlayer
+        self.asleep_with_client()
+        player = DeckyMediaPlayer(self.coord)
+        self.assertEqual(str(player.state), "standby")
+        self.coord.on_state("power", {"state": "awake"})            # the `resumed` event never arrived
+        self.assertEqual((self.coord.power, self.coord.sleeping, self.coord.online), ("on", False, True))
+        self.assertEqual(str(player.state), "idle")
+        self.assertTrue(self.coord.has_power_group)
+
+    async def test_a_power_frame_saying_sleep_gives_standby_and_drops_live_state(self):
+        self.coord.on_connection(True)
+        self.coord.on_state("media", {"title": "Ep"})
+        self.coord.on_state("power", {"state": "going_to_sleep"})   # the going_to_sleep event never arrived
+        self.assertEqual((self.coord.power, self.coord.sleeping), ("standby", True))
+        self.assertNotIn("media", self.coord.groups)
+        self.assertEqual(self.coord.groups["power"], {"state": "going_to_sleep"})
+
+    async def test_a_reconnect_whose_snapshot_says_going_to_sleep_is_on_then_standby(self):
+        self.coord.on_connection(True)
+        self.assertEqual(self.coord.power, "on")
+        self.coord.on_state("power", {"state": "going_to_sleep"})
+        self.assertEqual(self.coord.power, "standby")
+        self.assertIsNone(self.coord._off_handle)
+
+    async def test_a_malformed_power_frame_is_dropped_and_leaves_power_unchanged(self):
+        self.asleep_with_client()
+        for bad in ({"state": "hibernating"}, {}, {"state": None}):
+            self.coord.on_state("power", bad)
+        self.assertEqual((self.coord.power, self.coord.has_power_group), ("standby", False))
+        self.assertNotIn("power", self.coord.groups)
+
+    async def test_a_power_frame_that_agrees_changes_nothing_and_extra_keys_are_dropped(self):
+        self.coord.on_connection(True)
+        with self.assertNoLogs(self.LOGGER, "INFO"):
+            self.coord.on_state("power", {"state": "awake", "extra": 1})
+        self.assertEqual((self.coord.power, self.coord.groups["power"]), ("on", {"state": "awake"}))
+
+    async def test_a_live_frame_while_standby_requests_a_resync(self):
+        client = self.asleep_with_client()
+        self.coord.on_state("sensors", {"cpu_load": 3})             # an older plugin: no power group
+        client.request_resync.assert_called_once_with()
+        self.assertEqual(self.coord.power, "standby")              # the resync's reply settles it, not this frame
+
+    async def test_no_resync_while_on_or_when_not_connected(self):
+        self.coord.client = mock.Mock()
+        self.coord.on_connection(True)
+        self.coord.on_state("sensors", {"cpu_load": 3})
+        self.coord.on_event("going_to_sleep", {})
+        self.coord.on_connection(False)
+        self.coord.on_state("sensors", {"cpu_load": 4})
+        self.coord.client.request_resync.assert_not_called()
+
+    async def test_the_power_group_is_live_state_reset_with_the_connection_and_never_restored(self):
+        self.coord.on_connection(True)
+        self.coord.on_state("power", {"state": "awake"})
+        self.coord.on_connection(False)
+        self.assertEqual((self.coord.has_power_group, "power" in self.coord.groups), (False, False))
+        self.coord.restore({"power": {"state": "awake"}}, None)
+        self.assertNotIn("power", self.coord.groups)
+
+    async def test_edge_events_still_work_after_a_power_frame(self):
+        self.coord.on_connection(True)
+        self.coord.on_state("power", {"state": "awake"})
+        self.coord.on_event("going_to_sleep", {})
+        self.assertEqual(self.coord.power, "standby")
+        self.coord.on_event("resumed", {})
+        self.assertEqual(self.coord.power, "on")
+
+    # --- periodic reconciliation --------------------------------------------------------------------
+
+    def reconciling(self):
+        coord = DeckyCoordinator(self.hass, entry(), off_timeout=0.1, reconcile_seconds=0.05)
+        self.addCleanup(coord.shutdown)
+        coord.client = mock.Mock()
+        return coord
+
+    async def test_the_reconcile_interval_is_five_minutes(self):
+        from custom_components.piston import coordinator as module
+        self.assertEqual(module.RECONCILE_SECONDS, 300)
+        self.assertEqual(self.coord._reconcile_seconds, 300)
+
+    async def test_a_connection_requests_a_resync_every_interval(self):
+        coord = self.reconciling()
+        coord.on_connection(True)
+        await asyncio.sleep(0.13)
+        self.assertEqual(coord.client.request_resync.call_count, 2)
+        self.assertEqual(coord.resyncs_requested, 2)
+
+    async def test_no_periodic_resync_without_a_normal_connection(self):
+        coord = self.reconciling()
+        coord.on_hello({"plugin_version": "0.1.0"}, "old")          # the update lane: never reported as connected
+        await asyncio.sleep(0.08)
+        coord.on_connection(True)
+        coord.on_connection(False)                                  # the timer stops with the connection
+        await asyncio.sleep(0.08)
+        coord.client.request_resync.assert_not_called()
+        self.assertIsNone(coord._reconcile_handle)
+
+    async def test_shutdown_stops_the_reconcile_timer(self):
+        coord = self.reconciling()
+        coord.on_connection(True)
+        coord.shutdown()
+        self.assertIsNone(coord._reconcile_handle)
+        await asyncio.sleep(0.08)
+        coord.client.request_resync.assert_not_called()
+
+    # --- correction detection (a resync's answer) ---------------------------------------------------
+
+    def watched(self):
+        from custom_components.piston.reconcile import ResyncWatch
+        self.watch_now = [0.0]
+        self.coord._resync_watch = ResyncWatch(clock=lambda: self.watch_now[0])
+        self.coord.client = mock.Mock()
+        self.coord.on_connection(True)
+        self.coord.on_state("power", {"state": "awake"})
+        self.coord.on_state("apps", {"apps": [], "running": False})
+
+    async def test_a_resync_that_corrects_power_warns_once_and_records_it(self):
+        self.watched()
+        self.coord.on_event("going_to_sleep", {})                   # drops the power group with the live state
+        self.coord.on_state("sensors", {"cpu_load": 1})             # contradicts standby: the client asks for a resync
+        self.coord.on_resync()
+        with self.assertLogs(self.LOGGER, "WARNING") as logs:
+            self.coord.on_state("power", {"state": "awake"})        # the answer
+            self.coord.on_state("power", {"state": "awake"})
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Reconciled Box: Home Assistant had standby, the device says on", logs.output[0])
+        r = self.coord.reconciliation
+        self.assertEqual(r.power_corrections, 1)
+        self.assertEqual({k: r.last_correction[k] for k in ("kind", "had", "now")}, {"kind": "power", "had": "standby", "now": "on"})
+        self.assertIsNotNone(r.last_correction["at"])
+        self.assertEqual(self.coord.power, "on")
+
+    async def test_a_resync_that_agrees_counts_nothing(self):
+        self.watched()
+        self.coord.on_resync()
+        with self.assertNoLogs(self.LOGGER, "WARNING"):
+            self.coord.on_state("power", {"state": "awake"})
+            self.coord.on_state("apps", {"apps": [], "running": False})
+        self.assertEqual((self.coord.reconciliation.power_corrections, self.coord.reconciliation.group_corrections), (0, {}))
+
+    async def test_a_resync_that_changes_a_group_counts_it_without_a_warning(self):
+        self.watched()
+        self.coord.on_resync()
+        with self.assertNoLogs(self.LOGGER, "WARNING"):
+            self.coord.on_state("apps", {"apps": [], "running": True, "appid": "1"})
+            self.coord.on_state("apps", {"apps": [], "running": False})   # an ordinary push afterwards
+        self.assertEqual(self.coord.reconciliation.group_corrections, {"apps": 1})
+        self.assertIsNone(self.coord.reconciliation.last_correction)
+
+    async def test_a_push_after_the_window_is_not_counted(self):
+        self.watched()
+        self.coord.on_resync()
+        self.watch_now[0] += 11
+        self.coord.on_state("apps", {"apps": [], "running": True, "appid": "1"})
+        self.coord.on_state("power", {"state": "going_to_sleep"})
+        self.assertEqual((self.coord.reconciliation.power_corrections, self.coord.reconciliation.group_corrections), (0, {}))
+
+    async def test_an_older_plugin_never_counts_a_power_correction(self):
+        self.coord.client = mock.Mock()
+        self.coord.on_connection(True)
+        self.coord.on_event("going_to_sleep", {})
+        self.coord.on_resync()
+        self.coord.on_event("resumed", {})                          # edges only, no power group
+        self.assertEqual(self.coord.reconciliation.power_corrections, 0)
+
+    async def test_marks_do_not_survive_a_reconnect(self):
+        self.watched()
+        self.coord.on_event("going_to_sleep", {})
+        self.coord.on_resync()
+        self.coord.on_connection(False)
+        self.coord.on_connection(True)
+        self.coord.on_state("power", {"state": "going_to_sleep"})   # the new connection's snapshot, not an answer
+        self.assertEqual(self.coord.reconciliation.power_corrections, 0)
 
     async def test_state_updates_notify_and_store_groups(self):
         before = self.notified

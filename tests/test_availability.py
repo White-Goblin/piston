@@ -41,8 +41,15 @@ class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(DeckyMediaPlayer(coord).available)
         self.assert_others(coord, True)
 
+    async def test_never_connected_media_player_available_with_state_unknown_everything_else_unavailable(self):
+        coord = make_coordinator()                                   # never connected: unknown until the off timeout
+        player = DeckyMediaPlayer(coord)
+        self.assertEqual((coord.power, player.available, player.state), ("unknown", True, None))
+        self.assert_others(coord, False)
+
     async def test_off_media_player_available_with_state_off_everything_else_unavailable(self):
-        coord = make_coordinator()                                   # never connected: off
+        coord = make_coordinator()
+        coord._timed_out()                                           # nothing connected before the off timeout
         player = DeckyMediaPlayer(coord)
         self.assertEqual((player.available, str(player.state)), (True, "off"))
         self.assert_others(coord, False)

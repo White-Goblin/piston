@@ -196,6 +196,30 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.dev.server.push_state("device", {"name": "third"})
         await self.until(lambda: self.calls == ["resync", "resync"])
 
+    async def test_request_resync_sends_one_resync_per_interval_however_often_it_is_asked(self):
+        client = await self.started_with_spy()
+        for _ in range(10):                                         # many live frames while HA believes standby
+            client.request_resync()
+        await self.until(lambda: len(self.states) == 2)             # the resync's snapshot
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.calls, ["resync"])
+        self.now[0] += 6
+        client.request_resync()
+        await self.until(lambda: self.calls == ["resync", "resync"])
+
+    async def test_the_coordinator_is_told_once_per_resync_actually_sent(self):
+        told = []
+        client = await self.started_with_spy(on_resync=lambda: told.append(len(self.calls)))
+        for _ in range(3):
+            client.request_resync()
+        await self.until(lambda: self.calls == ["resync"])
+        self.assertEqual(told, [0])                                 # before the command went out
+
+    async def test_request_resync_while_offline_does_nothing(self):
+        client = self.make()
+        client.request_resync()
+        self.assertIsNone(client._resync_task)
+
     async def test_a_new_boot_id_resets_tracking_without_a_resync(self):
         await self.started_with_spy()
         self.dev.server.boot_id = "newboot"
@@ -256,7 +280,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
         return self.build(sleep)
 
-    async def test_a_lost_device_is_probed_every_5_s_for_10_minutes_then_every_30_s(self):
+    async def test_a_lost_device_is_probed_every_5_s_for_10_minutes_then_every_10_s(self):
         await self.dev.server.stop()
         client = self.timed_client()
         await client.start()
@@ -265,7 +289,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(0.01)
         self.assertEqual(self.sleeps[:120], [5] * 120)
-        self.assertEqual(self.sleeps[120:125], [30] * 5)
+        self.assertEqual(self.sleeps[120:125], [10] * 5)
 
     async def test_the_fast_window_starts_again_after_a_connection_is_lost(self):
         client = self.timed_client()
@@ -323,6 +347,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await client.start()
             await self.until(lambda: len(self.sleeps) >= 2)       # attempts keep ending, nothing hangs
         self.assertEqual(self.sleeps[:2], [5, 5])
+
+    async def test_the_slow_probe_is_ten_seconds_and_the_fast_phase_unchanged(self):
+        self.assertEqual((c.PROBE_FAST_SECONDS, c.PROBE_SLOW_SECONDS, c.PROBE_FAST_WINDOW), (5, 10, 600))
 
     async def test_probe_mode_and_failed_attempts_describe_the_connection_for_diagnostics(self):
         await self.dev.server.stop()

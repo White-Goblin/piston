@@ -1,5 +1,6 @@
 """Setting up, pairing, re-pairing and configuring the integration through Home Assistant's real flow manager."""
 from ipaddress import ip_address
+from unittest import mock
 
 import pytest
 from homeassistant.config_entries import SOURCE_ZEROCONF, ConfigEntryState
@@ -118,6 +119,22 @@ async def test_the_same_device_cannot_be_added_twice(hass, config_entry, device)
 
 # --- the device was reset: pair again ----------------------------------------------------------------
 
+async def test_the_wake_button_stays_usable_when_the_pairing_is_rejected(hass, unpaired_device, wait_until):
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=DEVICE_ID, title="Box", options=dict(DEFAULT_OPTIONS),
+                            data={"device_id": DEVICE_ID, "secret": SECRET.hex(), "host": "127.0.0.1", "port": unpaired_device.port,
+                                  "name": "Box", "mac": "aa:bb:cc:dd:ee:ff"})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await wait_until(lambda: entry.runtime_data.problem == "auth_failed")
+    await hass.async_block_till_done()
+    assert hass.states.get("media_player.box").state == "unavailable"
+    assert hass.states.get("button.box_wake").state == "unknown"                     # available: never pressed yet
+    with mock.patch("custom_components.piston.wol.send_magic_packet", mock.AsyncMock()) as wake:
+        await hass.services.async_call("button", "press", {"entity_id": "button.box_wake"}, blocking=True)
+    wake.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "255.255.255.255")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_a_rejected_secret_starts_re_pairing_which_restores_the_connection(hass, unpaired_device, wait_until):
     entry = MockConfigEntry(domain=DOMAIN, unique_id=DEVICE_ID, title="Box", options=dict(DEFAULT_OPTIONS),
                             data={"device_id": DEVICE_ID, "secret": SECRET.hex(), "host": "127.0.0.1", "port": unpaired_device.port, "name": "Box"})
@@ -126,6 +143,7 @@ async def test_a_rejected_secret_starts_re_pairing_which_restores_the_connection
     await wait_until(lambda: entry.runtime_data.problem == "auth_failed")
     await hass.async_block_till_done()
     assert hass.states.get("media_player.box").state == "unavailable"               # a problem, not "off"
+    assert hass.states.get("button.box_wake").state == "unavailable"                 # never connected: no MAC to wake
     (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert flow["context"]["source"] == "reauth"
     result = await hass.config_entries.flow.async_configure(flow["flow_id"], {})

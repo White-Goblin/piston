@@ -11,6 +11,10 @@ class FakeClient:
         self.calls = []
         self.error = None
         self.connected = True
+        self.resyncs = 0
+
+    def request_resync(self):
+        self.resyncs += 1
 
     async def command(self, name, data=None):
         self.calls.append((name, data))

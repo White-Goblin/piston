@@ -8,11 +8,14 @@ from typing import Any, Awaitable, Callable
 
 from .client import CommandError, DeckyClient, DeviceOffline, VersionSkew
 from . import input_status as input_logic, update_logic
+from .reconcile import Reconciliation, ResyncWatch
+from .proto import messages as m
 from .const import CONF_MAC, CONF_NAME, DEFAULT_OPTIONS, OPT_SENSOR_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
 
 OFF_TIMEOUT = 60  # seconds without a connection (and no sleep announcement) before the device counts as off
+RECONCILE_SECONDS = 300  # while connected, ask for a resync this often: any drift the pushes missed lasts at most this long
 
 
 def _utcnow() -> datetime:
@@ -20,16 +23,18 @@ def _utcnow() -> datetime:
 
 
 # Groups that are live state: never restored from the Store, dropped when the device is not known to be awake
-LIVE_GROUPS = ("media", "sendspin")
+LIVE_GROUPS = ("media", "sendspin", m.POWER_GROUP)
 
 
 class DeckyCoordinator:
-    """`power` is "on" (connected and awake), "standby" (announced sleep) or "off" (announced shutdown, or gone silently).
+    """`power` is "on" (connected and awake), "standby" (announced sleep), "off" (announced shutdown, or unknown for
+    longer than the off timeout) or "unknown" (Home Assistant has not connected since it started, or the connection
+    dropped without an announcement: the device may be awake, asleep or off).
 
     `last_connected` is the last moment there was a connection to the device (set when one starts and when one ends),
     or None if there never was one since Home Assistant started."""
 
-    def __init__(self, hass, entry, *, off_timeout: float = OFF_TIMEOUT,
+    def __init__(self, hass, entry, *, off_timeout: float = OFF_TIMEOUT, reconcile_seconds: float = RECONCILE_SECONDS,
                  persist_mac: Callable[[str], None] | None = None, now: Callable[[], datetime] = _utcnow,
                  target_version: str | None = None, fetch_text: Callable[[str], Awaitable[str]] | None = None):
         self.hass, self.entry = hass, entry
@@ -46,10 +51,15 @@ class DeckyCoordinator:
         self.restored: set[str] = set()  # groups that came from the stored state of the last run and are not live yet
         self.connected = False
         self.sleeping = False
-        self.power = "off"
+        self.power = "unknown"
+        self.has_power_group = False  # the device on this connection reports the `power` level group (older plugins do not)
         self.problem: str | None = None
         self._off_timeout = off_timeout
         self._off_handle: asyncio.TimerHandle | None = None
+        self._reconcile_seconds = reconcile_seconds
+        self._reconcile_handle: asyncio.TimerHandle | None = None
+        self.reconciliation = Reconciliation()  # what resyncs corrected, for diagnostics (in memory only)
+        self._resync_watch = ResyncWatch()
         self._listeners: list[Callable[[], None]] = []
         self._event_listeners: dict[str, list[Callable[[dict], None]]] = {}
         self._input_listeners: list[Callable[[str], None]] = []
@@ -67,7 +77,7 @@ class DeckyCoordinator:
         self._expect_install = False                # an install was under way: the next hello must show the target
         self._sums_cache: dict = {}
         self._decide_task: asyncio.Task | None = None
-        self._start_off_timer()  # never seen yet: becomes "off" unless it connects first
+        self._start_off_timer()  # never seen yet: "unknown" until it connects, "off" after the timeout
 
     @property
     def online(self) -> bool:
@@ -128,7 +138,7 @@ class DeckyCoordinator:
     def restore(self, groups: dict, last_connected: datetime | None) -> None:
         """Seed the structure known from the last run (see store.py) so entities exist before the device connects.
         Live data always wins: a group that is already live is left alone, and the first live frame of a restored
-        group replaces it and clears its flag. The power state is not restored: it starts as off until connected."""
+        group replaces it and clears its flag. The power state is not restored: it starts as unknown until connected."""
         for name, data in groups.items():
             if name in LIVE_GROUPS:
                 continue  # never restored (live state only)
@@ -139,10 +149,42 @@ class DeckyCoordinator:
             self.last_connected = last_connected
 
     def on_state(self, name: str, data: dict) -> None:
+        if name == m.POWER_GROUP:
+            self._on_power(data)
+            return
+        if self._resync_watch.take(name) and name in self.groups and self.groups[name] != data:
+            # Ordinary pushes can race a resync, so a different group is not proof of a missed push: debug only
+            self.reconciliation.group_corrections[name] = self.reconciliation.group_corrections.get(name, 0) + 1
+            _LOGGER.debug("a resync changed the %s group", name)
         self.groups[name] = data
         self.restored.discard(name)
         if name == "device" and data.get("mac") and data["mac"] != self.entry.data.get(CONF_MAC) and self._persist_mac:
             self._persist_mac(data["mac"])
+        if self.connected and self.power == "standby" and self.client is not None:
+            # A live frame from a device Home Assistant believes asleep: the `resumed` edge may have been lost. The
+            # resync's snapshot settles it (its `power` group, or nothing for an older plugin); rate-limited by the client.
+            self.client.request_resync()
+        self._notify()
+
+    def _on_power(self, data: dict) -> None:
+        """The `power` level group: awake or announced sleep. It sets the power state directly, so a lost edge event
+        (`resumed`, `going_to_sleep`) is repaired by the next push, snapshot or resync."""
+        try:
+            data = m.power_group(data)
+        except m.ProtocolError as e:
+            _LOGGER.debug("dropping a malformed power frame: %s", e.message)
+            return
+        want = "standby" if data["state"] == "going_to_sleep" else "on"
+        if self._resync_watch.take(m.POWER_GROUP) and want != self.power:
+            self._note_power_correction(want)
+        if want != self.power:
+            if want == "standby":
+                self._drop_media()  # as for the going_to_sleep event: what plays is not known while asleep
+            self._set_power(want)
+            self._cancel_off_timer()
+        self.has_power_group = True
+        self.sleeping = want == "standby"
+        self.groups[m.POWER_GROUP] = data
         self._notify()
 
     def _drop_media(self) -> None:
@@ -161,6 +203,28 @@ class DeckyCoordinator:
     async def async_set_sendspin(self, enabled: bool) -> None:
         """Turn the device's Sendspin player on or off (the device pushes the new status itself)."""
         await self.async_command("sendspin_enable", {"enabled": bool(enabled)})
+
+    # --- reconciliation ------------------------------------------------------
+
+    @property
+    def resyncs_requested(self) -> int:
+        return self.reconciliation.resyncs_requested
+
+    def on_resync(self) -> None:
+        """The client is about to ask for a resync: the next frame of every group known now is its answer. `power` is
+        included whenever this connection reports it, even after a sleep announcement dropped it with the live groups."""
+        names = set(self.groups)
+        if self.has_power_group:
+            names.add(m.POWER_GROUP)
+        self._resync_watch.mark(names)
+
+    def _note_power_correction(self, now: str) -> None:
+        """A resync's answer says the power state Home Assistant had was wrong: leave evidence (D12)."""
+        had = self.power
+        name = self.entry.data.get(CONF_NAME) or "the device"
+        _LOGGER.warning("Reconciled %s: Home Assistant had %s, the device says %s", name, had, now)
+        self.reconciliation.power_corrections += 1
+        self.reconciliation.last_correction = {"at": self._now(), "kind": m.POWER_GROUP, "had": had, "now": now}
 
     def on_event(self, name: str, data: dict) -> None:
         if name == "going_to_sleep":
@@ -187,20 +251,25 @@ class DeckyCoordinator:
 
     def on_connection(self, up: bool) -> None:
         self.connected = up
+        self._resync_watch.clear()  # a resync's answer never spans connections
         if not up:
             self._drop_media()
+            self.has_power_group = False  # the next connection may be an older plugin
+            self._cancel_reconcile_timer()
         self.last_connected = self._now()
         self._cancel_off_timer()
         if up:
             self.sleeping = False
             self.problem = None
             self._set_power("on")
+            self._start_reconcile_timer()
             if self.client is not None:
                 asyncio.get_running_loop().create_task(self._apply_options())
         elif self.sleeping:
             self._set_power("standby")
         elif self.power != "off":
-            self._start_off_timer()  # a silent drop: keep the last state until the timeout
+            self._set_power("unknown")  # a silent drop: the device may be awake, asleep or off
+            self._start_off_timer()
         self._notify()
 
     def on_hello(self, hello: dict, skew: str | None) -> None:
@@ -344,6 +413,28 @@ class DeckyCoordinator:
             self._set_power("off")
             self._notify()
 
+    # --- periodic reconciliation --------------------------------------------
+
+    def _start_reconcile_timer(self) -> None:
+        """Only for the normal connection (the update lane never reports one as up, so it never starts this)."""
+        self._cancel_reconcile_timer()
+        if self._shut_down:
+            return
+        self._reconcile_handle = asyncio.get_event_loop().call_later(self._reconcile_seconds, self._reconcile)
+
+    def _cancel_reconcile_timer(self) -> None:
+        if self._reconcile_handle is not None:
+            self._reconcile_handle.cancel()
+            self._reconcile_handle = None
+
+    def _reconcile(self) -> None:
+        self._reconcile_handle = None
+        if not self.connected or self.client is None:
+            return
+        self.reconciliation.resyncs_requested += 1
+        self.client.request_resync()  # a failure is logged at debug by the client; the next tick tries again
+        self._start_reconcile_timer()
+
     def _set_power(self, power: str) -> None:
         """Change the power state, logging once when the device goes away and once when it is back (not per attempt)."""
         self.power = power
@@ -358,6 +449,7 @@ class DeckyCoordinator:
     def shutdown(self) -> None:
         self._shut_down = True
         self._cancel_off_timer()
+        self._cancel_reconcile_timer()
 
     # --- output --------------------------------------------------------------
 

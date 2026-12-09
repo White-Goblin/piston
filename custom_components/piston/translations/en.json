@@ -113,6 +113,9 @@
       },
       "restart_steam": {
         "name": "Restart Steam"
+      },
+      "wake": {
+        "name": "Wake"
       }
     },
     "sensor": {

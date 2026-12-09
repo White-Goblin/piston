@@ -20,7 +20,7 @@ CONNECT_TIMEOUT = 10
 COMMAND_TIMEOUT = 30
 # Reconnect policy: a device that sleeps or is off is probed often right after it went away (a wake is the usual
 # reason it comes back) and less often once it has been gone for a while. Protocol errors have their own delays.
-PROBE_FAST_SECONDS, PROBE_SLOW_SECONDS, PROBE_FAST_WINDOW = 5, 30, 600
+PROBE_FAST_SECONDS, PROBE_SLOW_SECONDS, PROBE_FAST_WINDOW = 5, 10, 600
 VERSION_SKEW_DELAY = 60
 PROBE_CONNECT_TIMEOUT = 2   # a sleeping host does not answer a connect; do not wait for the OS to give up
 RESOLVE_INTERVAL = 60       # the mDNS lookup can take 3 s when the device is away, so not on every probe
@@ -291,6 +291,7 @@ class DeckyClient:
                  on_hello: Callable[[dict, str | None], None] = lambda hello, skew: None,
                  on_update_status: Callable[[dict], None] = lambda frame: None,
                  on_lane_closed: Callable[[], None] = lambda: None,
+                 on_resync: Callable[[], None] = lambda: None,
                  resolver: Callable[[], Awaitable[tuple[str, int] | None]] | None = None,
                  own: tuple[int, int] = (PROTOCOL_VERSION, MIN_PROTOCOL_VERSION),
                  sleep: Callable[[float], Awaitable] = asyncio.sleep, command_timeout: float = COMMAND_TIMEOUT,
@@ -300,6 +301,7 @@ class DeckyClient:
         self._on_state, self._on_event, self._on_connection, self._on_problem = on_state, on_event, on_connection, on_problem
         self._resolver, self._own, self._sleep, self._command_timeout = resolver, own, sleep, command_timeout
         self._on_hello, self._on_update_status, self._on_lane_closed = on_hello, on_update_status, on_lane_closed
+        self._on_resync = on_resync  # told just before a resync is sent (its reply can then be told from ordinary pushes)
         self._conn: Connection | None = None
         self._lane: Connection | None = None   # authenticated but version-skewed: only update frames flow
         self._pending: dict[int, asyncio.Future] = {}
@@ -550,11 +552,18 @@ class DeckyClient:
             _LOGGER.debug("gap in %s (seq %s after %s): requesting a resync", name, seq, last)
             self._request_resync()
 
+    def request_resync(self) -> None:
+        """Ask the device to send every state group again (at most one request per RESYNC_MIN_INTERVAL; a failure is only
+        logged at debug). Does nothing while there is no normal connection."""
+        if self._conn is not None:
+            self._request_resync()
+
     def _request_resync(self) -> None:
         now = self._clock()
         if (self._resync_task is not None and not self._resync_task.done()) or now - self._last_resync < RESYNC_MIN_INTERVAL:
             return
         self._last_resync = now
+        self._on_resync()
         self._resync_task = asyncio.get_running_loop().create_task(self._resync())
 
     async def _resync(self) -> None:

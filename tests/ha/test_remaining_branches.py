@@ -58,6 +58,7 @@ async def test_a_silent_loss_becomes_off_after_the_timeout(hass, loaded, device,
     with mock.patch.object(coordinator_module, "OFF_TIMEOUT", 0.05):
         loaded._off_timeout = 0.05
         await device.stop()                                          # the connection ends with no sleep or shutdown announcement
+        await wait_until(lambda: hass.states.get("media_player.box").state in ("unknown", "off"))
         await wait_until(lambda: hass.states.get("media_player.box").state == "off")
     assert hass.states.get("media_player.box").state == "off"
 
