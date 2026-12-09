@@ -26,5 +26,18 @@ runs:
       pip install "$(python -c "import json, pathlib, homeassistant; print(next(r for r in json.loads((pathlib.Path(homeassistant.__file__).parent / 'components/frontend/manifest.json').read_text())['requirements'] if r.startswith('home-assistant-frontend')))")"
       pip list 2>/dev/null | grep -iE '^(homeassistant|pytest-homeassistant-custom-component|home-assistant-frontend) '
     shell: bash
+  - name: Say when "latest" is not the newest Home Assistant
+    if: inputs.ha == 'latest'
+    # The test plugin pins its own Home Assistant and can lag behind releases for weeks: "latest" then tests an older one (2026.12
+    # removed the media player's standby state while "latest" still ran 2026.10). Say so loudly instead of passing quietly.
+    run: |
+      tested=$(python -c "import homeassistant.const as c; print(c.__version__)")
+      newest=$(curl -s https://pypi.org/pypi/homeassistant/json | python -c "import json, sys; print(json.load(sys.stdin)['info']['version'])")
+      if [ "$tested" != "$newest" ]; then
+        msg="tests/ha ran on Home Assistant $tested, but the newest release is $newest (the test plugin has not caught up). Check the integration against $newest by hand before releasing."
+        echo "::warning title=Not the newest Home Assistant::$msg"
+        echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+      fi
+    shell: bash
   - shell: bash
     run: python -m pytest tests/ha -q --cov --cov-config=tests/ha/.coveragerc --cov-fail-under=95

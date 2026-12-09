@@ -18,7 +18,9 @@ uv pip install --python .venv-ha/bin/python -r tests/ha/requirements.txt
 
 CI runs this suite as the `ha-tests` job of `.github/workflows/tests.yml` (Python 3.14 and a coverage floor of 95 percent that
 protects the quality scale `test-coverage` rule), twice: `pinned` uses the requirements here (the release the integration was
-verified against), and `latest` installs the newest Home Assistant release fresh on every run, so it bumps itself. The `latest`
+verified against), and `latest` installs the newest test plugin fresh on every run, with the Home Assistant release that plugin pins.
+The plugin can lag behind Home Assistant releases, so `latest` is not always the newest Home Assistant: the job then raises a "Not the
+newest Home Assistant" warning, and the newest release has to be checked by hand. The `latest`
 run also happens weekly on a schedule; it is allowed to fail (`continue-on-error`) because its job is to warn that an upgrade needs
 work, not to block a merge. The steps live in `.github/actions/ha-tests`, which the release workflow reuses: a release is
 published only when both the `pinned` and the `latest` run pass, with no `continue-on-error`. When you change the pinned Home Assistant release in

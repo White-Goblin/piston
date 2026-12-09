@@ -30,7 +30,7 @@ async def test_media_player_follows_the_device(hass, loaded, device, state, wait
     device.push("apps", {**RUNNING, "playback": "paused"})
     await settle(hass, wait_until, lambda: state("media_player.box") == "paused")
     device.event("going_to_sleep", {"reason": "suspend"})
-    await settle(hass, wait_until, lambda: state("media_player.box") == "standby")
+    await settle(hass, wait_until, lambda: state("media_player.box") == "off")  # asleep shows off (Home Assistant 2026.12 has no standby)
     assert state("sensor.box_steam_screen") == "unavailable"          # everything but the media player is unavailable asleep
     device.event("resumed")
     await settle(hass, wait_until, lambda: state("media_player.box") == "paused")
@@ -89,14 +89,14 @@ async def test_turn_on_sends_wake_on_lan_only_when_the_device_is_not_already_awa
         await call(hass, "media_player", "turn_on", "media_player.box")
         wake.assert_not_awaited()                                   # connected and awake
         device.event("going_to_sleep", {"reason": "suspend"})
-        await wait_until(lambda: hass.states.get("media_player.box").state == "standby")
+        await wait_until(lambda: hass.states.get("media_player.box").state == "off")
         await call(hass, "media_player", "turn_on", "media_player.box")      # available while asleep: this is what keeps Wake on LAN working
         wake.assert_awaited_once_with("aa:bb:cc:dd:ee:ff", "10.0.0.255")
 
 
 async def test_turn_on_reports_a_failed_wake_packet(hass, loaded, device, wait_until):
     device.event("going_to_sleep", {"reason": "suspend"})
-    await wait_until(lambda: hass.states.get("media_player.box").state == "standby")
+    await wait_until(lambda: hass.states.get("media_player.box").state == "off")
     boom = mock.AsyncMock(side_effect=OSError("network unreachable"))
     with mock.patch("custom_components.piston.media_player.send_magic_packet", boom):
         with pytest.raises(HomeAssistantError, match="wake packet"):

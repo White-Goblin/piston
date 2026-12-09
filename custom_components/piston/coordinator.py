@@ -19,6 +19,15 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _guarded(callback: Callable, *args) -> None:
+    """Run one listener; its error is logged and does not reach the device connection (an entity that cannot write its state
+    once stopped the reconnect loop for good)."""
+    try:
+        callback(*args)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("error in a Piston listener")
+
+
 # Groups that are live state: never restored from the Store, dropped when the device is not known to be awake
 LIVE_GROUPS = ("media", "sendspin")
 
@@ -90,8 +99,8 @@ class DeckyCoordinator:
 
     def _notify(self) -> None:
         for callback in list(self._listeners):
-            callback()
-        self._notify_input()
+            _guarded(callback)
+        _guarded(self._notify_input)
 
     # --- remote input (the card) ---------------------------------------------
 
@@ -121,7 +130,7 @@ class DeckyCoordinator:
             return
         self._last_input_status = status
         for callback in list(self._input_listeners):
-            callback(status)
+            _guarded(callback, status)
 
     # --- input from the client ----------------------------------------------
 
@@ -183,7 +192,7 @@ class DeckyCoordinator:
                 self._set_power("on")
                 self._notify()
         for callback in list(self._event_listeners.get(name, [])):
-            callback(data)
+            _guarded(callback, data)
 
     def on_connection(self, up: bool) -> None:
         self.connected = up

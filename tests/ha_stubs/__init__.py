@@ -380,7 +380,7 @@ class MediaPlayerState(enum.StrEnum):
     IDLE = "idle"
     PLAYING = "playing"
     PAUSED = "paused"
-    STANDBY = "standby"
+    BUFFERING = "buffering"   # Home Assistant 2026.12 removed STANDBY; the stub follows so a use of it fails here too
 
 
 class MediaType(enum.StrEnum):

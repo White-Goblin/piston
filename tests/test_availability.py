@@ -47,11 +47,11 @@ class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((player.available, str(player.state)), (True, "off"))
         self.assert_others(coord, False)
 
-    async def test_standby_media_player_available_everything_else_unavailable(self):
+    async def test_asleep_media_player_is_off_and_available_everything_else_unavailable(self):
         coord = self.awake()
         coord.on_event("going_to_sleep", {})
         player = DeckyMediaPlayer(coord)
-        self.assertEqual((player.available, str(player.state)), (True, "standby"))
+        self.assertEqual((player.available, str(player.state)), (True, "off"))
         self.assert_others(coord, False)
 
     async def test_a_shutdown_is_the_same_as_off(self):

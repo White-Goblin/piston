@@ -57,7 +57,7 @@ Every `state` frame carries `boot_id`, a random string that is new each time the
 
 The device announces every way it can go down, not only the ones Home Assistant starts: the hardware power button, the idle timer, Home Assistant and the Steam menu all end in the system's suspend, which the plugin watches for through systemd-logind (`PrepareForSleep` / `PrepareForShutdown`). While the plugin runs it holds a delay inhibitor, so the system waits (at most 2 s) after announcing the suspend while the event is sent and flushed; the inhibitor is released as soon as the event is out and taken again after the wake.
 
-- `going_to_sleep {reason: "suspend"}` is sent before the suspend. The integration shows the media player as standby and the other entities as unavailable.
+- `going_to_sleep {reason: "suspend"}` is sent before the suspend. The integration shows the media player as off (asleep) and the other entities as unavailable.
 - `shutting_down {reason: "shutdown" | "restart"}` is sent before a shutdown or restart. The integration shows the media player as off at once instead of guessing from a dropped connection.
 - After a wake the plugin reads the real state again instead of resending what it had: session, audio, sensors, controllers, and the running app (the Steam interface is asked through an `app_sync` request and retried for up to 10 s in the background). It then waits for the network to return (up to 60 s; a wired link can need 10 s or more), restarts its mDNS announcement, reads the network and Wake on LAN facts, sends the groups that changed, and sends `resumed` last.
 

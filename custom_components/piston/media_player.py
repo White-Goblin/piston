@@ -43,7 +43,7 @@ class DeckyMediaPlayer(DeckyEntity, MediaPlayerEntity):
 
     @property
     def available(self) -> bool:
-        # Off and standby are states, not unavailability: Home Assistant refuses service calls to an unavailable
+        # Off (asleep or shut down) is a state, not unavailability: Home Assistant refuses service calls to an unavailable
         # entity, and turn_on (Wake on LAN) has to keep working. Only a real problem makes it unavailable.
         return self.coordinator.problem is None
 
@@ -65,10 +65,9 @@ class DeckyMediaPlayer(DeckyEntity, MediaPlayerEntity):
     @property
     def state(self):
         power = self.coordinator.power
-        if power == "off":
+        if power in ("off", "standby"):
+            # Home Assistant 2026.12 removed the media player's standby state: a device that sleeps and can be woken is off
             return MediaPlayerState.OFF
-        if power == "standby":
-            return MediaPlayerState.STANDBY
         playback = self._apps_group.get("playback")
         if not self._apps_group.get("running"):
             # No Steam app, but a player of its own (desktop mode): its playback status is the state

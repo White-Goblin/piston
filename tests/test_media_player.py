@@ -19,14 +19,15 @@ def player(options=None, **groups):
 
 
 class StateTests(unittest.IsolatedAsyncioTestCase):
-    async def test_off_standby_idle_playing(self):
+    async def test_off_asleep_idle_playing(self):
         p, coord = player(apps={"apps": APPS, "running": False})
         self.assertEqual(p.state, S.IDLE)
         coord.on_state("apps", {"apps": APPS, "running": True, "appid": "250900", "name": "Isaac", "screen": "game"})
         self.assertEqual(p.state, S.PLAYING)
         coord.on_event("going_to_sleep", {})
         coord.on_connection(False)
-        self.assertEqual(p.state, S.STANDBY)
+        self.assertEqual(p.state, S.OFF)            # asleep: Home Assistant 2026.12 has no standby state any more
+        self.assertEqual(coord.power, "standby")    # the coordinator still knows it is asleep (card status, turn_on)
         fresh, _ = player()
         fresh.coordinator.power = "off"
         self.assertEqual(fresh.state, S.OFF)

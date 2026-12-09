@@ -105,6 +105,19 @@ class CoordinatorTests(unittest.IsolatedAsyncioTestCase):
         self.coord.on_connection(True)
         self.assertEqual(self.coord.power, "on")
 
+    async def test_a_failing_listener_is_logged_and_the_others_still_run(self):
+        seen = []
+        self.coord.async_add_listener(lambda: (_ for _ in ()).throw(AttributeError("no STANDBY")))
+        self.coord.async_add_listener(lambda: seen.append("entity"))
+        self.coord.async_add_event_listener("going_to_sleep", lambda d: (_ for _ in ()).throw(RuntimeError("event entity")))
+        self.coord.async_add_input_listener(lambda status: (_ for _ in ()).throw(RuntimeError("card")))
+        self.coord.on_connection(True)
+        with self.assertLogs("custom_components.piston.coordinator", "ERROR"):
+            self.coord.on_event("going_to_sleep", {})     # must not raise into the client's read loop
+            self.coord.on_connection(False)               # nor into its clean-up
+        self.assertEqual(self.coord.power, "standby")
+        self.assertIn("entity", seen)
+
     async def test_standby_after_a_sleep_announcement_does_not_start_the_off_timer(self):
         self.coord.on_connection(True)
         self.coord.on_event("going_to_sleep", {})
