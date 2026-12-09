@@ -69,5 +69,5 @@ No emails, MAC addresses, private IP addresses, personal names or retired projec
 ## Decky Loader facts that shaped the design
 - The confirmation call for an install returns nothing even on failure, a wrong hash deletes the installed plugin, and a percent-encoded `file://` path fails; the device therefore verifies the zip itself and keeps a copy to revert to.
 - The plugin's Python has no CA certificate bundle: load the system one for HTTPS.
-- A suspend can leave the TCP connection open, so standby comes from the `going_to_sleep` event and wake from the `resumed` event (a wall-clock jump), not from a closed connection.
+- A suspend can leave the TCP connection open, so sleep comes from the `going_to_sleep` event and wake from the `resumed` event (a wall-clock jump), not from a closed connection.
 - The session (game or desktop) is detected from process names every 5 seconds.

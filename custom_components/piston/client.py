@@ -72,6 +72,22 @@ class Transport(Protocol):
     async def connect(self, host: str, port: int) -> Connection: ...
 
 
+async def _close_quietly(conn: Connection) -> None:
+    """Close a connection that is going away anyway; a failure to close it changes nothing."""
+    try:
+        await conn.close()
+    except Exception as e:  # noqa: BLE001
+        _LOGGER.debug("closing the device connection failed: %s", e)
+
+
+def _call_quietly(callback: Callable, *args) -> None:
+    """Run a callback from the reconnect loop's clean-up; its error is logged, and the loop goes on."""
+    try:
+        callback(*args)
+    except Exception:  # noqa: BLE001
+        _LOGGER.exception("error while handling a closed device connection")
+
+
 async def _recv_frame(conn: Connection, timeout: float | None) -> dict:
     try:
         return m.parse(await conn.recv(timeout))
@@ -507,21 +523,22 @@ class DeckyClient:
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("unexpected error in the device connection")
             finally:
+                # Nothing here may raise out of the loop: an error escaping this block once ended reconnecting for good.
                 self._attempting = False
                 if self._lane is not None:
-                    await self._lane.close()
-                    self._lane = None
+                    lane, self._lane = self._lane, None
+                    await _close_quietly(lane)
                     self._lost_at = lost_at = self._clock()
-                    self._on_lane_closed()
+                    _call_quietly(self._on_lane_closed)
                 if self._conn is not None:
-                    await self._conn.close()
-                    self._conn = None
+                    conn, self._conn = self._conn, None
+                    await _close_quietly(conn)
                     self._reset_input()
                     lost_at = self._lost_at = self._clock()
-                    self._on_connection(False)
+                    _call_quietly(self._on_connection, False)
                 else:
                     self.failed_attempts += 1
-                self._fail_pending()
+                _call_quietly(self._fail_pending)
             if self._resolver is not None and self._clock() - self._last_resolve >= RESOLVE_INTERVAL:
                 self._last_resolve = self._clock()
                 try:

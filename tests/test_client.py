@@ -226,6 +226,44 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.connection, [True, False, True])
         self.assertEqual(self.sleeps[:1], [c.PROBE_FAST_SECONDS])
 
+    async def test_an_error_in_the_callbacks_of_a_dropped_connection_does_not_stop_reconnecting(self):
+        # An entity that could not write its state (Home Assistant 2026.12 removed the media player's standby) raised from
+        # on_connection(False) in the loop's clean-up, and the loop never probed again.
+        def on_connection(up):
+            self.connection.append(up)
+            if up:
+                self.connected.set()
+            else:
+                raise AttributeError("type object 'MediaPlayerState' has no attribute 'STANDBY'")
+
+        client = c.DeckyClient(self.transport, "127.0.0.1", self.port, "dev123", self.SECRET,
+                               on_state=lambda n, d: None, on_event=lambda n, d: None, on_connection=on_connection,
+                               on_problem=self.problems.append, sleep=self.fake_sleep)
+        self.addAsyncCleanup(client.stop)
+        await client.start()
+        await asyncio.wait_for(self.connected.wait(), 3)
+        self.connected.clear()
+        with self.assertLogs("custom_components.piston.client", "ERROR"):
+            await self.dev.server.disconnect(1001, "bye")
+            await asyncio.wait_for(self.connected.wait(), 3)
+        self.assertEqual(self.connection, [True, False, True])
+        self.assertTrue(client.connected)
+
+    async def test_an_error_while_handling_an_event_does_not_stop_reconnecting(self):
+        def on_event(name, data):
+            raise RuntimeError("an entity failed")
+
+        client = c.DeckyClient(self.transport, "127.0.0.1", self.port, "dev123", self.SECRET,
+                               on_state=lambda n, d: None, on_event=on_event, on_connection=self.connection.append,
+                               on_problem=self.problems.append, sleep=self.fake_sleep)
+        self.addAsyncCleanup(client.stop)
+        await client.start()
+        await self.until(lambda: client.connected)
+        with self.assertLogs("custom_components.piston.client", "ERROR"):
+            self.dev.server.push_event("going_to_sleep", {"reason": "suspend"})
+            await self.until(lambda: self.connection[-2:] == [False, True])   # the error drops this connection, and it comes back
+        self.assertTrue(client.connected)
+
     # --- probe policy and wake ---------------------------------------------------
 
     def build(self, sleep, **kw):

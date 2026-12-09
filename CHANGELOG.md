@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.1
+
+**Update the integration in Home Assistant; the plugin on the device follows it as usual (you approve the install on the device), but nothing in the plugin changed, so updating the two together is all that is needed.** This release keeps protocol version 3.
+
+### Fixed
+- **With Home Assistant 2026.12 the device stayed off or stuck in Home Assistant after its first sleep**, until Home Assistant was restarted or the integration reloaded. Home Assistant 2026.12 removed the media player's standby state; when the device went to sleep the media player could not show it, and the error also stopped the integration from ever reconnecting. The media player now shows **off** while the device sleeps (as Home Assistant expects for a device it can turn on), and Turn on still wakes it.
+- **An error in one entity can no longer stop the connection to the device.** It is logged, and the integration keeps reconnecting.
+
+### Changed
+- The media player shows `off` instead of `standby` while the device sleeps, on every Home Assistant version. Automations that check for `standby` should check for `off`.
+
+### Notes
+- If your integration is stuck after updating Home Assistant to 2026.12, restart Home Assistant or reload Piston once after installing this release.
+
 ## 0.9.0
 
 **Update the plugin on the device and the integration in Home Assistant together; a plugin on 0.4.1 or newer updates itself to this one (you approve the install on the device).** This release keeps protocol version 3 and adds one command and one input event, so an older plugin keeps working for everything else, but seeking from the card needs this plugin (an older one answers that it does not know the command).

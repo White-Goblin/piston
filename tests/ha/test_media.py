@@ -70,7 +70,7 @@ async def test_the_media_is_cleared_when_the_device_sleeps(hass, loaded, device,
     device.play(JPEG, title="Ep")
     await settle(hass, wait_until, lambda: hass.states.get("media_player.box").attributes.get("media_title") == "Ep")
     device.event("going_to_sleep", {"reason": "suspend"})
-    await settle(hass, wait_until, lambda: state("media_player.box") == "standby")
+    await settle(hass, wait_until, lambda: state("media_player.box") == "off")  # asleep shows off (Home Assistant 2026.12 has no standby)
     assert entity(hass).media_image_hash is None
     assert entity(hass).media_artist is None
 
