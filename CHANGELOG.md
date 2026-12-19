@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.9.3 (unreleased)
+## 0.9.3
 
-**Only the plugin changes.** This release keeps protocol version 3.
+**Update the integration in Home Assistant; the plugin on the device follows it as usual (you approve the install on the device); updating the two together is all that is needed. Only the plugin changed: the Piston media tab is back in the Quick Access menu with Decky Loader 4.0.** This release keeps protocol version 3.
 
 ### Fixed
-- **The Piston media tab is back in the Quick Access menu with Decky Loader 4.0.** Decky Loader 4.0 no longer lets the plugin extend its tab renderer, so the tab (cover, title, artist, progress and controls for Music Assistant playing on the device through Sendspin) was left out and the card stayed in the Piston panel. The plugin now adds the tab to Steam's Quick Access menu itself. With Decky Loader 3.3 it works as before; if the tab cannot be added, the card still falls back to the Piston panel.
+- **The Piston media tab is back in the Quick Access menu with Decky Loader 4.0.** Decky Loader 4.0 no longer lets the plugin extend its tab renderer, so the tab (cover, title, artist, progress and controls for Music Assistant playing on the device through Sendspin) was left out and the card stayed in the Piston panel. The plugin now adds the tab to Steam's Quick Access menu itself. With Decky Loader 3.3 the plugin keeps adding the tab the earlier way; if the tab cannot be added, the card still falls back to the Piston panel.
 
 ## 0.9.2
 
