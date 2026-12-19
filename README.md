@@ -109,6 +109,7 @@ A wired connection is recommended. Over Wi-Fi the device can wake from sleep but
 - **The device got a new IP address.** Use the three-dot menu of the integration entry > Reconfigure. The pairing is kept.
 - **I removed the device or reinstalled Home Assistant.** In the plugin panel press Reset pairing, then pair again.
 - **Home Assistant says the integration or the plugin is too old.** Update the one that is older. A Repairs item says which.
+- **Decky Loader's menu tab is missing after a Steam client update.** Steam clients from December 2026 on (stable 1797451042 and later) need Decky Loader 4.0 or later; Decky Loader 3.x cannot start in them. Reinstall Decky Loader with its installer to get the current version. Piston keeps working on both.
 - **The plugin update never finishes.** Decky Loader's install dialog is waiting for approval on the device, or the device is in desktop mode. Switch to game mode.
 - **The device does not show up in Music Assistant.** Check the Sendspin status sensor. `disabled` means the switch is off; `error` shows the reason. Music Assistant must be on the same network segment.
 - **Music Assistant plays but there is no sound.** The Sendspin volume is separate from the system volume. Check the volume of the Music Assistant player and of the device's output.
