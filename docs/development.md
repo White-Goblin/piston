@@ -72,7 +72,7 @@ Code in `piston_device/sendspin/`:
 - `artwork.py` (reassembles the cover from the artwork messages) and `card.py` (the media card state).
 - `mixin.py`: also exposes the card to the Steam interface: the `sendspin_card` event, the `get_sendspin_card`, `get_sendspin_card_config`, `sendspin_card_command` and `sendspin_card_volume` callables and the nonce-protected `/sendspin/cover` route.
 
-The frontend side is `src/media/`: `card.ts`, `MediaCard.tsx`, and `registerTab.tsx`, which wraps Decky's `tabsHook.render` to add the Quick Access tab (never `tabsHook.add`, see [architecture.md](architecture.md)).
+The frontend side is `src/media/`: `card.ts`, `MediaCard.tsx`, and `registerTab.tsx`, which adds the Quick Access tab (it wraps Decky's `tabsHook.render` on Decky Loader 3.x and patches Steam's Quick Access menu on 4.0) (never `tabsHook.add`, see [architecture.md](architecture.md)).
 
 Rules that shape this code are in [architecture.md](architecture.md):
 - Unload: everything runs in `_unload_now` (`main.py`) before its first `await`, and every component has a synchronous `abort()` (`Lifecycle`, `ProtocolServer`, `Advertiser`, the Sendspin listener, session and sink). `Sink.abort()` is the synchronous kill used on unload.

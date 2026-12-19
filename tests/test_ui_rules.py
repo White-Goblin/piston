@@ -1,7 +1,7 @@
 """Rule: never use `tabsHook.add`; no hard-coded screen sizes or device model names in code or user-facing text.
 
 `tabsHook.add` makes Decky push its tabs again on every render and corrupts the Steam menu (docs/architecture.md); the media tab
-wraps `tabsHook.render` instead. The plugin runs on several devices, so the code asks the screen for its size and the text says
+wraps `tabsHook.render` (Decky Loader 3.x) or patches the Quick Access menu (4.0) instead. The plugin runs on several devices, so the code asks the screen for its size and the text says
 "device". Prose in README.md and docs/ may name supported hardware: only code and strings are checked here."""
 import os
 import re
@@ -58,7 +58,7 @@ def scan(pattern, allowed=()) -> list:
 
 class UiRuleTests(unittest.TestCase):
     def test_tabs_hook_add_is_never_called(self):
-        self.assertEqual(scan(TABS_ADD), [], "Never call tabsHook.add: it corrupts the Steam menu. Wrap tabsHook.render as src/media/registerTab.tsx does.")
+        self.assertEqual(scan(TABS_ADD), [], "Never call tabsHook.add: it corrupts the Steam menu. Add the tab as src/media/registerTab.tsx does.")
 
     def test_no_hard_coded_screen_size(self):
         self.assertEqual(scan(SCREEN_SIZE, SCREEN_SIZE_OK), [],
