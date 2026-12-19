@@ -41,7 +41,7 @@ Decky sends the unload request and then stops serving the plugin's event loop, s
 The Sendspin session's audio task is the only code that opens, writes to, adjusts or closes the audio output, with a time limit on every call, a retry backoff while it does not open, and `available=false` reported meanwhile. **Why:** `pw-cat` reads its input on a real-time thread, so while its pipe is empty a volume change hangs; an unbounded call from the message-reading task once froze the whole session.
 
 ### Rules for the Steam interface
-- Add the media tab by wrapping `tabsHook.render`; never call `tabsHook.add` for it, which makes Decky push its tabs again on every render and corrupts the menu.
+- Add the media tab by appending an entry not marked `decky` to Steam's tab array: on Decky Loader 3.x by wrapping `tabsHook.render`, on Decky Loader 4.0 (which binds its renderer at start-up) by patching Steam's Quick Access menu the way Decky does. Never call `tabsHook.add` for it, which makes Decky push its tabs again on every render and corrupts the menu.
 - Plugin installs always go through Decky's own confirmation dialog. Never bypass it, and tell the user in Home Assistant that approval is needed.
 - Calls to a plugin backend that may be dead need a timeout: they never settle on their own.
 - The Steam interface can restart and take Decky's dialog with it; the frontend asks again when it loads.

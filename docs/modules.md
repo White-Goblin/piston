@@ -55,7 +55,7 @@ TypeScript, built by rollup into `dist/`.
 
 - `index.tsx`: plugin entry; registers the panel, overlays, media tab and event handlers.
 - `panel/`: the Quick Access panel (`Panel.tsx` and its sections, `usePanelState.ts`, `api.ts` for the backend callables, `types.ts`).
-- `media/`: the media card and the Quick Access tab (`registerTab.tsx` wraps `tabsHook.render`; never `tabsHook.add`).
+- `media/`: the media card and the Quick Access tab (`registerTab.tsx` wraps `tabsHook.render` on Decky Loader 3.x and patches the Quick Access menu on 4.0; never `tabsHook.add`).
 - `cursor/`: the cursor overlay (`CursorOverlay.tsx`, `control.ts`, `cursorPage.ts` is the inlined page).
 - `pip/`: the picture-in-picture overlay and store; `useUIComposition.tsx` is adapted from another BSD-3-Clause plugin.
 - `player/`: the PiP player page that runs in its own Steam browser view.
