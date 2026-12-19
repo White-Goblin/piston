@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
 
-**Plugin-only fix for Decky Loader 4.0 and the December 2026 Steam client.** This release keeps protocol version 3.
+**Update the integration in Home Assistant; the plugin on the device follows it as usual (you approve the install on the device); updating the two together is all that is needed. Only the plugin changed: it now works with Decky Loader 4.0, which the December 2026 Steam client needs.** This release keeps protocol version 3.
 
 ### Fixed
 - **The cursor and picture-in-picture overlays failed to appear with Decky Loader 4.0.** Newer Steam clients no longer export the hook that keeps an overlay above the running game; the plugin now finds it in its new place, and still finds it on older clients.
 
 ### Changed
-- Built against `@decky/ui` 5 and `@decky/api` 1.2. Decky Loader 3.3 keeps working.
+- Built against `@decky/ui` 5 and `@decky/api` 1.2. The plugin still tries the older lookup first, for Decky Loader 3.3.
 
 ### Notes
 - With Decky Loader 4.0 the separate Piston media tab in the Quick Access menu is not shown; the media card stays in Piston's own panel.
