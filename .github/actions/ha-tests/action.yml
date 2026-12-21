@@ -26,6 +26,15 @@ runs:
       pip install "$(python -c "import json, pathlib, homeassistant; print(next(r for r in json.loads((pathlib.Path(homeassistant.__file__).parent / 'components/frontend/manifest.json').read_text())['requirements'] if r.startswith('home-assistant-frontend')))")"
       pip list 2>/dev/null | grep -iE '^(homeassistant|pytest-homeassistant-custom-component|home-assistant-frontend) '
     shell: bash
+  - name: Hold the versions this Home Assistant release pins
+    # Home Assistant pins its dependencies in package_constraints.txt, which pip ignores, so a library could drift to a release
+    # Home Assistant never ran (habluetooth 10 removed what the test plugin's Bluetooth fixture patches and broke every test).
+    # Re-resolve what is installed under those pins.
+    run: |
+      constraints=$(python -c "import pathlib, homeassistant; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")
+      pip freeze --exclude-editable | sed -E 's/==.*//' > "$RUNNER_TEMP/installed.txt"
+      pip install -r "$RUNNER_TEMP/installed.txt" -c "$constraints"
+    shell: bash
   - name: Say when "latest" is not the newest Home Assistant
     if: inputs.ha == 'latest'
     # The test plugin pins its own Home Assistant and can lag behind releases for weeks: "latest" then tests an older one (2026.12

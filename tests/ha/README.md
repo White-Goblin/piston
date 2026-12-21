@@ -11,6 +11,9 @@ It is a development tool only: the plugin and the normal test run need none of i
 ```
 uv venv .venv-ha --python 3.14
 uv pip install --python .venv-ha/bin/python -r tests/ha/requirements.txt
+# hold the versions Home Assistant pins (pip and uv ignore its package_constraints.txt otherwise)
+uv pip install --python .venv-ha/bin/python -r tests/ha/requirements.txt \
+  -c "$(.venv-ha/bin/python -c 'import pathlib, homeassistant; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
 .venv-ha/bin/python -m pytest tests/ha -q
 # with coverage of the integration (configuration in tests/ha/.coveragerc):
 .venv-ha/bin/python -m pytest tests/ha -q --cov --cov-config=tests/ha/.coveragerc
@@ -22,7 +25,7 @@ verified against), and `latest` installs the newest test plugin fresh on every r
 The plugin can lag behind Home Assistant releases, so `latest` is not always the newest Home Assistant: the job then raises a "Not the
 newest Home Assistant" warning, and the newest release has to be checked by hand. The `latest`
 run also happens weekly on a schedule; it is allowed to fail (`continue-on-error`) because its job is to warn that an upgrade needs
-work, not to block a merge. The steps live in `.github/actions/ha-tests`, which the release workflow reuses: a release is
+work, not to block a merge. Both runs then reinstall under the release's own `package_constraints.txt`, so a library such as habluetooth cannot drift to a version that Home Assistant release never ran. The steps live in `.github/actions/ha-tests`, which the release workflow reuses: a release is
 published only when both the `pinned` and the `latest` run pass, with no `continue-on-error`. When you change the pinned Home Assistant release in
 `requirements.txt`, change the Python version in that job in the same commit.
 
